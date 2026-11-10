@@ -141,6 +141,7 @@ def build_table(
             "rank": None,
             "warnings": warnings_list,
         }
+        rows.append(ComparisonRow(**payload))
         # TODO(contract): ComparisonRow.min_statistic объявлен с ge=0, а статистика
         # Романовского знакопеременна — строка собирается через model_construct.
         rows.append(ComparisonRow.model_construct(**payload))

@@ -79,7 +79,6 @@ class CriteriaResult(BaseModel):
         description="Проверяемый закон распределения.",
     )
     statistic: float | None = Field(default=None,
-                                    ge=0,
                                     description="Статистика критерия.")
     p_value: float | None = Field(
         default=None,
@@ -127,7 +126,6 @@ class ComparisonRow(BaseModel):
     )
     min_statistic: float | None = Field(
         default=None,
-        ge=0,
         description="Минимум статистики среди применимых критериев.",
     )
     decision: Decision = Field(default=Decision.ACCEPT,
