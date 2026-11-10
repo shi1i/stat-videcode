@@ -1,5 +1,12 @@
-# core/enums.py
+"""Перечисления ядра: стадии, критерии, законы распределения, статусы, режимы.
+
+Все перечисления наследуют ``StrEnum`` (подкласс ``str``), поэтому
+``model_dump_json`` даёт читаемые строки (``"S0"``, ``"pearson"``), а не числа.
+Модуль не зависит ни от одного другого модуля ядра.
+"""
+
 from __future__ import annotations
+
 from enum import StrEnum
 
 _STAGE_SLUGS: dict[str, str] = {
@@ -23,7 +30,8 @@ _STAGE_CP: dict[str, str | None] = {
 
 
 class StageId(StrEnum):
-    """Идентификаторы стадий конвейера (значения "S0"…"S11")."""
+    """Идентификаторы стадий конвейера (значения ``"S0"``…``"S11"``)."""
+
     S0 = "S0"
     S1 = "S1"
     S2 = "S2"
@@ -39,27 +47,44 @@ class StageId(StrEnum):
 
     @property
     def order(self) -> int:
-        """Порядковый номер стадии (0…11)."""
+        """Порядковый номер стадии.
+
+        Returns:
+            int: номер стадии, 0…11.
+        """
         return int(self.value[1:])
 
     @property
     def slug(self) -> str:
-        """Машиночитаемое имя: "config", "data_input", …"""
+        """Машиночитаемое имя стадии.
+
+        Returns:
+            str: ``"config"``, ``"data_input"``, …
+        """
         return _STAGE_SLUGS[self.value]
 
     @property
     def title(self) -> str:
-        """Человекочитаемое название стадии."""
+        """Человекочитаемое название стадии.
+
+        Returns:
+            str: название для отчёта и UI.
+        """
         return _STAGE_TITLES[self.value]
 
     @property
     def control_point(self) -> str | None:
-        """Идентификатор CP ("CP1"…"CP6") или None."""
+        """Идентификатор контрольной точки стадии.
+
+        Returns:
+            str | None: ``"CP1"``…``"CP6"`` либо ``None``, если CP у стадии нет.
+        """
         return _STAGE_CP[self.value]
 
 
 class CriterionId(StrEnum):
-    """Критерии согласия."""
+    """Критерии согласия (фиксированный перечень из четырёх)."""
+
     PEARSON = "pearson"
     KOLMOGOROV = "kolmogorov"
     ROMANOVSKY = "romanovsky"
@@ -67,18 +92,31 @@ class CriterionId(StrEnum):
 
     @property
     def title(self) -> str:
-        """Название критерия для отчёта."""
-        return {"pearson": "Пирсона", "kolmogorov": "Колмогорова",
-                "romanovsky": "Романовского", "yastremsky": "Ястремского"}[self.value]
+        """Название критерия для отчёта.
+
+        Returns:
+            str: ``"Пирсона"``, ``"Колмогорова"``, …
+        """
+        return {
+            "pearson": "Пирсона",
+            "kolmogorov": "Колмогорова",
+            "romanovsky": "Романовского",
+            "yastremsky": "Ястремского",
+        }[self.value]
 
     @property
     def uses_chi2(self) -> bool:
-        """True для критериев, построенных на χ² (pearson, romanovsky, yastremsky)."""
+        """Признак того, что критерий строится на χ²-статистике.
+
+        Returns:
+            bool: ``True`` для ``pearson``/``romanovsky``/``yastremsky``, ``False`` для KS.
+        """
         return self is not CriterionId.KOLMOGOROV
 
 
 class DistributionId(StrEnum):
-    """Фиксированный перечень 8 законов."""
+    """Фиксированный перечень восьми законов распределения."""
+
     POISSON = "poisson"
     BINOMIAL = "binomial"
     NORMAL = "normal"
@@ -90,13 +128,15 @@ class DistributionId(StrEnum):
 
 
 class DistributionKind(StrEnum):
-    """Тип закона: непрерывный / дискретный."""
+    """Тип закона распределения."""
+
     CONTINUOUS = "continuous"
     DISCRETE = "discrete"
 
 
 class StageStatus(StrEnum):
     """Статус стадии в сессии."""
+
     PENDING = "pending"
     READY = "ready"
     AWAITING_INPUT = "awaiting_input"
@@ -106,7 +146,8 @@ class StageStatus(StrEnum):
 
 
 class Decision(StrEnum):
-    """Решение по критерию."""
+    """Решение по критерию согласия."""
+
     ACCEPT = "accept"
     REJECT = "reject"
     NOT_APPLICABLE = "not_applicable"
@@ -114,28 +155,53 @@ class Decision(StrEnum):
 
 class BinningRule(StrEnum):
     """Правило разбиения на интервалы."""
+
     STURGES = "sturges"
     SCOTT = "scott"
     FD = "fd"
     MANUAL = "manual"
-    UNIQUE = "unique"          # дискретные: по уникальным значениям
+    UNIQUE = "unique"
 
 
 class TailMerging(StrEnum):
     """Правило объединения редких интервалов."""
+
     TO_NEIGHBOUR = "to_neighbour"
     BOTH_TAILS = "both_tails"
     NONE = "none"
 
 
+class SelectionRule(StrEnum):
+    """Правило выбора лучшего закона в S10 (расширение контракта §3)."""
+
+    MAX_PVALUE = "max_pvalue"
+    MIN_STATISTIC = "min_statistic"
+    MANUAL = "manual"
+
+    @property
+    def title(self) -> str:
+        """Название правила выбора.
+
+        Returns:
+            str: текст для отчёта и UI.
+        """
+        return {
+            "max_pvalue": "максимум p-value",
+            "min_statistic": "минимум статистики",
+            "manual": "ручной выбор",
+        }[self.value]
+
+
 class VariableType(StrEnum):
-    """Тип величины в DataContext."""
+    """Тип исследуемой величины."""
+
     CONTINUOUS = "continuous"
     DISCRETE = "discrete"
 
 
 class DatasetSource(StrEnum):
     """Источник данных."""
+
     CSV = "csv"
     JSON = "json"
     LIST = "list"
@@ -144,7 +210,8 @@ class DatasetSource(StrEnum):
 
 
 class FieldType(StrEnum):
-    """Тип поля CP для генерации формы/JSON Schema."""
+    """Тип поля контрольной точки для генерации формы и JSON Schema."""
+
     STRING = "string"
     INTEGER = "integer"
     FLOAT = "float"
@@ -158,6 +225,7 @@ class FieldType(StrEnum):
 
 class ArtifactKind(StrEnum):
     """Вид артефакта для UI."""
+
     TABLE = "table"
     PLOT = "plot"
     JSON = "json"
@@ -167,5 +235,24 @@ class ArtifactKind(StrEnum):
 
 class ReportFormat(StrEnum):
     """Формат экспорта отчёта."""
+
     JSON = "json"
     MD = "md"
+
+
+__all__ = [
+    "ArtifactKind",
+    "BinningRule",
+    "CriterionId",
+    "DatasetSource",
+    "Decision",
+    "DistributionId",
+    "DistributionKind",
+    "FieldType",
+    "ReportFormat",
+    "SelectionRule",
+    "StageId",
+    "StageStatus",
+    "TailMerging",
+    "VariableType",
+]

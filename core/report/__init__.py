@@ -1,10 +1,6 @@
-from pathlib import Path
+# core/report/__init__.py
+"""Слой отчётов: сборка, JSON- и Markdown-рендеринг, экспорт."""
 
-from ttt.core.domain.session import SessionState
-from ttt.core.enums import ReportFormat
+from __future__ import annotations
 
-
-def export(state: SessionState,
-           path: str | Path,
-           fmt: ReportFormat | str = "json") -> Path:
-    ...
+__all__: list[str] = []
