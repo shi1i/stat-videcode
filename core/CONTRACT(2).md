@@ -1,6 +1,6 @@
 # CONTRACT.md — headless-ядро статистического анализа эмпирических данных
 
-**Версия контракта:** 1.0
+**Версия контракта:** 1.1
 **Статус:** зафиксирован. Реализация обязана ему соответствовать.
 **Область:** только программный API ядра (без UI). Никаких `input()`, GUI/Web, интерактивных циклов, `sys.exit` внутри ядра, `print` для управления ходом выполнения.
 
@@ -10,6 +10,8 @@
 2. Расширение — только добавлением полей/функций со значениями по умолчанию.
 3. Изменения, ломающие совместимость, — только через `schema_version` (миграция `SessionState`).
 4. Математика — из SciPy/NumPy. Руками пишутся только: Романовский, Ястремский, объединение редких интервалов, разбиение по уникальным значениям для дискретных данных.
+5. **v1.0-fix1** (bugfix, модель не меняется): сняты ограничения `ge=0` с `CriteriaResult.statistic` и `ComparisonRow.min_statistic` — статистика `R` Романовского и `I` Ястремского знакопеременна. Имена, типы, семантика и обязательность полей не менялись; `schema_version` остаётся `1`.
+6. **v1.1** (уточнение семантики, сигнатуры не меняются): добавлены §5.7–§5.14 — поведенческие гарантии слоя 3b (submit инвалидирует ветку, зеркалирование CP5, правила записи history в `invalidate_from`, `reset_stale` без истории, выдача `revision`, производный `current_stage`, трансляция ошибок, ленивый импорт `export_report`).
 
 ---
 
@@ -294,9 +296,13 @@ class CriteriaSettings(BaseModel):
 
 class CriteriaResult(BaseModel):
     """statistic, p_value, dof, decision, applicable, warnings — один критерий для одного закона."""
+    statistic: float | None = None            # fix1: БЕЗ ge=0 (R/I знакопеременны)
+    p_value: float | None = None
+    # ... остальные поля без изменений относительно v1.0
 
 class ComparisonRow(BaseModel):
     """Строка таблицы сравнения по одному закону."""
+    min_statistic: float | None = None        # fix1: БЕЗ ge=0 (та же причина)
 
 class ComparisonTable(BaseModel):
     """Таблица сравнения + правило выбора + победитель."""
@@ -1608,6 +1614,66 @@ class SessionState(BaseModel):
 4. История: `state.history[stage_id]` = `list[StageResult]` с `revision`, `timestamp`, `params_hash`, `status`.
 5. Auto-режим (`config.automation`): стадии проходят без остановки на CP; CP доступна для просмотра (`Session.control_point`), но не блокирует выполнение.
 6. `snapshot()` → `restore()` → `get_state()`: состояние эквивалентно (включая историю ревизий и `revision_counter`).
+
+### 5.7. `submit` с новыми параметрами инвалидирует ветку
+
+`Session.submit(stage_id, user_input)` сначала инвалидирует ветку, затем выполняет стадию:
+
+- если для `stage_id` уже была ревизия с непустым `input_hash` — вызывается `invalidate_from(state, stage_id)` (все downstream → `STALE`, см. §5.2), после чего `stage_id` выполняется с провалидированными параметрами;
+- если ревизии не было (первый `submit` стадии) — инвалидировать нечего, стадия сразу выполняется.
+
+Это гарантирует, что downstream не остаётся с устаревшими `input_hash`.
+Если `user_input` эквивалентен уже принятым `stage_params` (`params_hash` совпал) — инвалидация всё равно выполняется: `submit` считается явным переигрыванием, а не идемпотентной операцией. Если нужна идемпотентность — используйте `rerun` с `keep_downstream_if_compatible=True`.
+
+Принятые параметры фиксируются в `state.stage_params[stage_id]` до выполнения, чтобы `input_hash` потомков считался от новых значений.
+
+### 5.8. CP5 общая для S5 и S9 — параметры зеркалятся
+
+CP5 — общая для S5 (`parameter_estimation`) и S9 (`goodness_of_fit`). Чтобы `run_until(S9)` не застревал на CP5 у S5, `Session.submit(S5, …)` и `Session.submit(S9, …)` (а также `rerun` по S5/S9) записывают принятые параметры в оба слота: `submit(S9, …)` кладёт их и в `stage_params[S9]`, и в `stage_params[S5]`; `submit(S5, …)` — наоборот (`_SHARED_CONTROL_POINT` в `core/pipeline/session.py`).
+
+Зеркалирование касается только `stage_params`; результаты (`results`, `history`, `revision`) у S5 и S9 независимы и не синхронизируются.
+
+### 5.9. `invalidate_from` и история ревизий
+
+`invalidate_from(state, stage_id)` помечает `stage_id` и всех downstream как `STALE`. Ведение истории зависит от состояния стадии до инвалидации:
+
+- стадия была `DONE` (или в ином статусе с существующим результатом, кроме `PENDING`): в `history[stage_id]` добавляется запись с `status=STALE`, новым `revision` и **пустыми** `outputs`; предыдущие ревизии сохраняются;
+- стадия в `PENDING` или результата ещё нет: меняется только `status` в `results[stage_id]`, `history[stage_id]` не пополняется;
+- стадия уже `STALE` и `outputs` пусты: повторная запись не создаётся (операция идемпотентна).
+
+Это предотвращает раздувание истории ревизий при многократных `rerun` upstream-стадий.
+
+### 5.10. `reset_stale` меняет только `results`
+
+`reset_stale(state)` переводит `STALE` → `PENDING` только в `results[stage_id]`. `history[stage_id]` не изменяется: записи `STALE` остаются для аудита. `revision_counter` не меняется.
+
+### 5.11. `revision_counter` — монотонный счётчик, номера выдаются на месте вызова
+
+`SessionState.revision_counter` — глобальный монотонный счётчик. Номер новой записи вычисляется функцией `_next_revision(state) = revision_counter + 1` в момент выпуска результата (`invalidate_from` / `reset_stale` / `Session._execute` / `submit`), а `SessionState.set_result(result)` фиксирует `revision_counter = max(revision_counter, result.revision)` (то есть не инкрементирует сам, а поднимает до выданного номера).
+
+Пример «S1–S11 в `DONE` → `rerun(S5)`»: `history[S5]` содержит три записи — `(revision=r1, status=DONE)`, `(revision=r1+1, status=STALE)`, `(revision=r1+k, status=DONE)`, где `k = 2 + n`, `n` — число downstream-стадий, получивших запись `STALE` (для S6–S11 `n = 6`, значит `r3 − r1 = 8`). Если переигрывается последняя стадия (`rerun(S11)`), downstream нет и `r3 − r1 = 2`. Если стадия до `rerun` никогда не запускалась, `history[stage_id]` после `rerun` содержит одну запись `DONE` (см. §5.9).
+
+`revision` уникален в пределах истории одной стадии и строго возрастает; между стадиями номера перемежаются (глобальный счётчик).
+
+### 5.12. `current_stage` — производное поле
+
+`SessionState.current_stage` пересчитывается после каждой операции `Session` (`advance`, `run_until`, `submit`, `rerun`, `invalidate`) как первая стадия в `ORDER` со статусом `AWAITING_INPUT` или `FAILED`. Если таких нет — `current_stage = None`.
+
+Это делает `current_stage` детерминированной функцией от `results`, а не накопительным полем: значение, выставленное `SessionState.set_result` (домен), при следующей операции переопределяется пересчётом.
+
+### 5.13. Трансляция ошибок стадий
+
+Ошибки `StageFn.run` и ошибки валидации ввода транслируются в `StageResult` следующим образом:
+
+- `CoreError` и его подклассы (`core.errors`) → `CoreError.to_stage_error()` → `StageError` с `code` из `CoreError.code` (например, `"stage_execution"`, `"data_validation"`, `"invalid_transition"`);
+- `ValidationError` pydantic v2 при `model_validate` ввода CP → `errors_from_pydantic(exc, stage_id)` → список `StageError` с `code="validation_error"` и `field` из `loc`;
+- любое иное исключение из `StageFn.run` → `StageError(code="internal_error", message=str(exc), details={"exception": type(exc).__name__})`.
+
+Гарантия «наружу не пробрасывается» действует для выполнения стадий и валидации пользовательского ввода: `Session.submit` / `rerun` / `run_until` / `advance` в этих случаях возвращают `StageResult.failure(...)` (или результат со `status=FAILED`), а не бросают исключение. Служебные методы могут бросать: `Session.restore` → `ValueError` при неподдерживаемой `schema_version`, `get_spec`/`params_model` → `MissingDependencyError` для незарегистрированной стадии, `Session.export_report` → `ImportError`, если `core.report` ещё не реализован.
+
+### 5.14. `export_report` — ленивый импорт
+
+`Session.export_report(path, fmt="json")` делегирует в `core.report.export(state, path, fmt)`. Импорт `core.report` выполняется внутри метода (лениво), чтобы не создавать циклическую зависимость `core.pipeline → core.report → core.pipeline`. Возвращает `Path`, который вернул `export`.
 
 ---
 
