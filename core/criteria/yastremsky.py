@@ -76,8 +76,6 @@ def run_yastremsky(
         decision.value,
     )
 
-    # TODO(contract): CriteriaResult.statistic объявлен с ge=0, а I знакопеременна,
-    # поэтому результат собирается через model_construct (валидация отключена).
     return CriteriaResult(
         criterion=CriterionId.YASTREMSKY,
         distribution=None,

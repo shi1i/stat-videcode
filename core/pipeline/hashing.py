@@ -29,29 +29,31 @@ def _to_jsonable(obj: Any) -> Any:
     Raises:
         TypeError: если тип не поддаётся приведению.
     """
-    if obj is None or isinstance(obj, (bool, int, float, str)):
-        return obj
-    if isinstance(obj, BaseModel):
-        return obj.model_dump(mode="json")
-    if isinstance(obj, Enum):
-        return obj.value
-    if isinstance(obj, (datetime, date)):
-        return obj.isoformat()
-    if isinstance(obj, Path):
-        return str(obj)
-    if isinstance(obj, Mapping):
-        return {str(key): _to_jsonable(value) for key, value in obj.items()}
-    if isinstance(obj, (set, frozenset)):
-        return sorted(_to_jsonable(item) for item in obj)
-    if isinstance(obj, (list, tuple)):
-        return [_to_jsonable(item) for item in obj]
-    if isinstance(obj, bytes):
-        return obj.hex()
-    item = getattr(obj, "item", None)  # numpy-скаляры без импорта numpy
-    if callable(item):
-        return _to_jsonable(item())
-    raise TypeError(
-        f"значение типа {type(obj)!r} не сериализуется в канонический JSON")
+    match obj:
+        case None | bool() | int() | float() | str():
+            return obj
+        case BaseModel():
+            return obj.model_dump(mode="json")
+        case Enum():
+            return obj.value
+        case datetime() | date():
+            return obj.isoformat()
+        case Path():
+            return str(obj)
+        case Mapping():
+            return {str(key): _to_jsonable(value) for key, value in obj.items()}
+        case set() | frozenset():
+            return sorted(_to_jsonable(item) for item in obj)
+        case list() | tuple():
+            return [_to_jsonable(item) for item in obj]
+        case bytes():
+            return obj.hex()
+        case _:
+            item = getattr(obj, "item", None)  # numpy-скаляры без импорта numpy
+            if callable(item):
+                return _to_jsonable(item())
+            raise TypeError(
+                f"значение типа {type(obj)!r} не сериализуется в канонический JSON")
 
 
 def canonical_json(obj: Any) -> str:

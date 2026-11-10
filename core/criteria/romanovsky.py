@@ -58,8 +58,6 @@ def run_romanovsky(chi2: float, dof: int,
     logger.debug("Романовский: χ²=%.4f, k=%d, R=%.4f → %s", chi2, k, value,
                  decision.value)
 
-    # TODO(contract): CriteriaResult.statistic объявлен с ge=0, а R знакопеременна,
-    # поэтому результат собирается через model_construct (валидация отключена).
     return CriteriaResult(
         criterion=CriterionId.ROMANOVSKY,
         distribution=None,
