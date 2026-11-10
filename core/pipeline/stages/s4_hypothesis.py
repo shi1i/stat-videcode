@@ -1,4 +1,4 @@
-"""S4 ``hypothesis`` (CP4): фиксированный перечень законов и ручной выбор."""
+"""S4 ``hypothesis`` (CP4): фиксированный перечень законов, автоотбор и ручной выбор."""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from core.domain.control import ControlPoint, FieldSpec
+from core.domain.hypothesis import HypothesisSelection
 from core.domain.results import StageError, StageResult
 from core.domain.session import SessionState
+from core.distributions.heuristics import suggest_candidates
 from core.enums import DistributionId, FieldType, StageId
 from core.pipeline.graph import DEPENDENCIES
 from core.pipeline.stage import StageSpec
@@ -55,9 +57,27 @@ def validate(state: SessionState) -> list[StageError]:
         state: состояние сессии.
 
     Returns:
-        list[StageError]: пустой список (заготовка).
+        list[StageError]: проблемы данных (пустой список при готовности).
     """
-    return []
+    errors: list[StageError] = []
+    if state.variation is None or not state.variation.values:
+        errors.append(
+            StageError(
+                code="missing_variation",
+                message="S4 требует вариационный ряд (S2)",
+                stage_id=StageId.S4,
+            ))
+    if state.dataset is not None:
+        minimum = state.config.computation.min_sample_size
+        if state.dataset.n < minimum:
+            errors.append(
+                StageError(
+                    code="sample_too_small",
+                    message=
+                    f"нужно не менее {minimum} наблюдений, получено {state.dataset.n}",
+                    stage_id=StageId.S4,
+                ))
+    return errors
 
 
 def describe_control_point(state: SessionState) -> ControlPoint:
@@ -69,7 +89,10 @@ def describe_control_point(state: SessionState) -> ControlPoint:
     Returns:
         ControlPoint: CP со стадией ``S4``.
     """
-    selected = state.hypothesis.selected if state.hypothesis is not None else []
+    selection = state.hypothesis
+    selected = [dist.value for dist in selection.selected
+                ] if selection is not None else []
+    mode = selection.mode if selection is not None else "auto"
     return ControlPoint(
         stage_id=StageId.S4,
         title="CP4",
@@ -81,7 +104,7 @@ def describe_control_point(state: SessionState) -> ControlPoint:
                 type=FieldType.MULTI_ENUM,
                 required=False,
                 choices=[dist.value for dist in DistributionId],
-                default=[dist.value for dist in selected],
+                default=selected,
                 multiple=True,
                 description="Законы для оценки параметров.",
             ),
@@ -90,17 +113,15 @@ def describe_control_point(state: SessionState) -> ControlPoint:
                 type=FieldType.ENUM,
                 required=False,
                 choices=["auto", "manual", "hybrid"],
-                default=state.hypothesis.mode
-                if state.hypothesis is not None else "auto",
+                default=mode,
                 description="Способ отбора кандидатов.",
             ),
         ],
         defaults={
-            "families": [dist.value for dist in selected],
-            "mode":
-            state.hypothesis.mode if state.hypothesis is not None else "auto",
+            "families": selected,
+            "mode": mode
         },
-        validators=["families non_empty", "fisher допустим только с warning"],
+        validators=["families non_empty", "для fisher выдаётся warning"],
         preview_artifacts=["heuristics_table"],
         required=state.config.control_points.is_required(StageId.S4),
         allow_skip=state.config.control_points.allow_skip,
@@ -108,19 +129,87 @@ def describe_control_point(state: SessionState) -> ControlPoint:
 
 
 def run(state: SessionState, params: S4Params) -> StageResult:
-    """Выполняет S4 — формирование списка кандидатов.
+    """Формирует список кандидатов-законов и фиксирует выбранные.
 
     Args:
-        state: состояние сессии.
+        state: состояние сессии (мутируется: ``hypothesis``).
         params: параметры CP4.
 
     Returns:
-        StageResult: результат стадии.
-
-    Raises:
-        NotImplementedError: тело реализуется в шаге 3c.
+        StageResult: ``outputs`` с ``candidates``, ``selected``, ``heuristics``.
     """
-    raise NotImplementedError("TODO(3c)")
+    candidates = suggest_candidates(state)
+    if not candidates:
+        return StageResult.failure(
+            StageId.S4,
+            [
+                StageError(
+                    code="no_candidates",
+                    message="недостаточно данных для отбора кандидатов",
+                    stage_id=StageId.S4,
+                )
+            ],
+            revision=0,
+        )
+
+    warnings: list[str] = []
+    if params.families is not None:
+        if not params.families:
+            return StageResult.failure(
+                StageId.S4,
+                [
+                    StageError(
+                        code="empty_selection",
+                        message="список законов пуст",
+                        field="families",
+                        stage_id=StageId.S4,
+                    )
+                ],
+                revision=0,
+            )
+        selected = list(dict.fromkeys(params.families))
+        mode = params.mode or "manual"
+    else:
+        selected = [
+            candidate.distribution for candidate in candidates
+            if candidate.included
+        ]
+        mode = params.mode or "auto"
+
+    if not selected:
+        selected = [candidate.distribution for candidate in candidates[:3]]
+        warnings.append(
+            "автоотбор не дал кандидатов: взяты первые три по баллам")
+
+    selection = HypothesisSelection(
+        candidates=candidates,
+        selected=selected,
+        mode=mode,
+        notes="; ".join(reason for candidate in candidates
+                        if candidate.included
+                        for reason in candidate.reasons[:1]),
+    )
+    state.hypothesis = selection
+    logger.debug("S4: выбрано %d законов (%s)", len(selected), mode)
+
+    return StageResult.success(
+        StageId.S4,
+        outputs={
+            "hypothesis":
+            selection,
+            "candidates":
+            [candidate.model_dump(mode="json") for candidate in candidates],
+            "selected": [dist.value for dist in selected],
+            "heuristics": {
+                candidate.distribution.value: candidate.score
+                for candidate in candidates
+            },
+        },
+        revision=0,
+        input_hash="",
+        params_hash="",
+        warnings=warnings,
+    )
 
 
 SPEC = StageSpec(

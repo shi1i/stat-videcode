@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import logging
 
+from pydantic import ValidationError
+
+from core.criteria.engine import applicability, evaluate_family
 from core.domain.control import ControlPoint
+from core.domain.criteria import CriteriaResult
 from core.domain.results import StageError, StageResult
 from core.domain.session import SessionState
-from core.enums import StageId
+from core.enums import CriterionId, StageId
+from core.errors import errors_from_pydantic
 from core.pipeline.graph import DEPENDENCIES
 from core.pipeline.stage import StageSpec
 from core.pipeline.stages.s5_parameter_estimation import (
     S59Params,
+    build_settings,
     describe_control_point as _describe_cp5,
 )
 
@@ -19,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 class S9Params(S59Params):
-    """Параметры CP5 для S9: критерии, α, порог объединения, θ."""
+    """Параметры CP5 для S9: критерии, α, порог объединения, θ, правило объединения."""
 
 
 def validate(state: SessionState) -> list[StageError]:
@@ -29,9 +35,33 @@ def validate(state: SessionState) -> list[StageError]:
         state: состояние сессии.
 
     Returns:
-        list[StageError]: пустой список (заготовка).
+        list[StageError]: проблемы зависимостей и применимости.
     """
-    return []
+    errors: list[StageError] = []
+    if not state.estimates:
+        errors.append(
+            StageError(
+                code="missing_estimates",
+                message="S9 требует оценки параметров (S5)",
+                stage_id=StageId.S9,
+            ))
+    if not state.freqs:
+        errors.append(
+            StageError(
+                code="missing_freqs",
+                message="S9 требует ожидаемые частоты (S8)",
+                stage_id=StageId.S9,
+            ))
+    min_bins = state.config.computation.min_bins_for_chi2
+    for dist_id, freqs in state.freqs.items():
+        if len(freqs.observed) < min_bins:
+            logger.debug(
+                "S9: у %s всего %d интервалов (< %d): χ² может быть неприменим",
+                dist_id,
+                len(freqs.observed),
+                min_bins,
+            )
+    return errors
 
 
 def describe_control_point(state: SessionState) -> ControlPoint:
@@ -41,26 +71,87 @@ def describe_control_point(state: SessionState) -> ControlPoint:
         state: состояние сессии.
 
     Returns:
-        ControlPoint: CP с ``stage_id=S9`` и полями критериев.
+        ControlPoint: CP с ``stage_id=S9``.
     """
-    base = _describe_cp5(state)
-    return base.model_copy(update={"stage_id": StageId.S9})
+    return _describe_cp5(state).model_copy(update={"stage_id": StageId.S9})
 
 
 def run(state: SessionState, params: S9Params) -> StageResult:
-    """Выполняет S9 — расчёт критериев согласия.
+    """Считает критерии согласия для всех подогнанных законов.
 
     Args:
-        state: состояние сессии.
+        state: состояние сессии (мутируется: ``criteria_results``, ``criteria_settings``).
         params: параметры CP5.
 
     Returns:
-        StageResult: результат стадии.
-
-    Raises:
-        NotImplementedError: тело реализуется в шаге 3c.
+        StageResult: ``outputs["results"]`` — результаты критериев по законам.
     """
-    raise NotImplementedError("TODO(3c)")
+    if not state.estimates:
+        return StageResult.failure(
+            StageId.S9,
+            [
+                StageError(
+                    code="missing_estimates",
+                    message="нет оценок параметров (S5)",
+                    stage_id=StageId.S9,
+                )
+            ],
+            revision=0,
+        )
+
+    try:
+        settings = build_settings(state, params)
+    except ValidationError as exc:
+        return StageResult.failure(StageId.S9,
+                                   errors_from_pydantic(exc,
+                                                        stage_id=StageId.S9),
+                                   revision=0)
+
+    state.criteria_settings = settings
+    results_map: dict[object, list[CriteriaResult]] = {}
+    warnings: list[str] = []
+
+    for dist_id in state.estimates:
+        for criterion in settings.criteria:
+            ok, reason = applicability(state, dist_id, criterion)
+            if not ok:
+                logger.debug("S9: %s неприменим для %s (%s)", criterion.value,
+                             dist_id, reason)
+        results_map[dist_id] = evaluate_family(state, dist_id, settings)
+        warnings.extend(f"{dist_id.value}/{item.criterion.value}: {warning}"
+                        for item in results_map[dist_id]
+                        for warning in item.warnings)
+
+    applicable_total = sum(1 for items in results_map.values()
+                           for item in items if item.applicable)
+    if not applicable_total:
+        return StageResult.failure(
+            StageId.S9,
+            [
+                StageError(
+                    code="no_applicable_criteria",
+                    message="ни один критерий не применим ни к одному закону",
+                    stage_id=StageId.S9,
+                )
+            ],
+            revision=0,
+            warnings=warnings,
+        )
+
+    state.criteria_results = results_map
+    logger.debug(
+        "S9: критерии=%s, применимых результатов=%d",
+        [criterion.value for criterion in settings.criteria],
+        applicable_total,
+    )
+    return StageResult.success(
+        StageId.S9,
+        outputs={"results": results_map},
+        revision=0,
+        input_hash="",
+        params_hash="",
+        warnings=warnings,
+    )
 
 
 SPEC = StageSpec(
