@@ -10,11 +10,10 @@ from __future__ import annotations
 
 import logging
 import math
-from functools import partial
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
-from scipy import optimize, stats
+from scipy import stats
 
 from core.domain.config import Config
 from core.domain.distributions import DistributionFamily, ParameterEstimates
@@ -37,6 +36,9 @@ _SHAPE_BOUNDS: tuple[float, float] = (1e-3, 1e5)
 #: Границы для аварийного расширения (когда scipy отверг исходные bounds).
 _FALLBACK_LOC_BOUNDS: tuple[float, float] = (-1e6, 1e6)
 _FALLBACK_SCALE_BOUNDS: tuple[float, float] = (1e-6, 1e6)
+
+_FIX_PREFIX = "f"
+_FIX_PLAIN_KEYS: frozenset[str] = frozenset({"loc", "scale"})
 
 
 def _warn(code: str, message: str) -> str:
@@ -118,22 +120,29 @@ def _default_bounds(family: DistributionFamily, values: np.ndarray) -> _Bounds:
         values: наблюдения (массив, возможно пустой).
 
     Returns:
-        _Bounds: границы параметров; для непрерывных законов без shape-параметров —
-        пустой словарь.
+        _Bounds: границы параметров; пустой словарь, если границы не нужны.
     """
-    if family.id is DistributionId.POISSON:
-        max_value = float(np.max(values)) if values.size else 0.0
-        upper = max(_POISSON_MU_MARGIN * max_value, _MIN_POISSON_UPPER)
-        return {"mu": (0.0, upper)}
-    if family.id is DistributionId.BINOMIAL:
-        return {"p": _BINOMIAL_P_BOUNDS}
-    if family.id is DistributionId.GAMMA:
-        return {"a": _SHAPE_BOUNDS}
-    if family.id is DistributionId.FISHER:
-        return {"dfn": _SHAPE_BOUNDS, "dfd": _SHAPE_BOUNDS}
-    if family.id is DistributionId.CHI2:
-        return {"df": _SHAPE_BOUNDS}
-    return {}
+    match family.id:
+
+        case DistributionId.POISSON:
+            max_value = float(np.max(values)) if values.size else 0.0
+            upper = max(_POISSON_MU_MARGIN * max_value, _MIN_POISSON_UPPER)
+            return {"mu": (0.0, upper)}
+
+        case DistributionId.BINOMIAL:
+            return {"p": _BINOMIAL_P_BOUNDS}
+
+        case DistributionId.GAMMA:
+            return {"a": _SHAPE_BOUNDS}
+
+        case DistributionId.FISHER:
+            return {"dfn": _SHAPE_BOUNDS, "dfd": _SHAPE_BOUNDS}
+
+        case DistributionId.CHI2:
+            return {"df": _SHAPE_BOUNDS}
+
+        case _:
+            return {}
 
 
 def _fallback_bounds(
@@ -187,6 +196,11 @@ def _resolve_bounds(
 ) -> tuple[_Bounds | None, dict[str, float], list[str]]:
     """Строит границы подгонки и перечень зафиксированных параметров.
 
+    ``floc``/``fscale`` из ``DistributionFamily.fit_kwargs`` больше НЕ превращаются
+    в вырожденные границы: они уходят в ``scipy.stats.fit`` как есть (см.
+    ``_call_scipy_fit``), а здесь только документируются в ``fixed`` для отчёта.
+    Иначе ``loc`` оказывается «зажатым» границами, а ``scale`` теряет ML-оптимум.
+
     Args:
         family: описание семейства.
         values: наблюдения (непустой массив).
@@ -206,10 +220,8 @@ def _resolve_bounds(
 
     for key, value in family.fit_kwargs.items():
         if key == "floc":
-            bounds["loc"] = (float(value), float(value))
             fixed["loc"] = float(value)
         elif key == "fscale":
-            bounds["scale"] = (float(value), float(value))
             fixed["scale"] = float(value)
         else:
             logger.debug(
@@ -244,31 +256,133 @@ def _resolve_bounds(
     return (bounds or None), fixed, warnings_list
 
 
+def _fixes_to_bounds(
+    fit_kwargs: Mapping[str, Any], ) -> dict[str, tuple[float, float]]:
+    """Переводит ``floc``/``fscale``/``f<param>`` в ``bounds`` с равными границами.
+
+    В ``scipy.stats.fit`` зафиксировать параметр можно только границами с равными
+    концами: ``bounds={'loc': (0, 0)}``. Аргументы ``floc``/``fscale``/``f<param>``
+    принадлежат ``rv_continuous.fit``/``rv_discrete.fit`` и в ``stats.fit``
+    вызывают ``TypeError: fit() got an unexpected keyword argument 'floc'``.
+
+    Args:
+        fit_kwargs: содержимое ``DistributionFamily.fit_kwargs``.
+
+    Returns:
+        dict[str, tuple[float, float]]: карта ``имя параметра → (v, v)``.
+
+    Raises:
+        StageExecutionError: если значение не приводится к конечному ``float``
+            или ключ не распознан (``code="fit_kwargs_invalid"``).
+    """
+    fixed: dict[str, tuple[float, float]] = {}
+    for key, value in fit_kwargs.items():
+        if key in _FIX_PLAIN_KEYS:
+            name = key
+        elif key.startswith(_FIX_PREFIX) and len(key) > len(_FIX_PREFIX):
+            name = key[len(_FIX_PREFIX):]
+        else:
+            logger.debug(
+                "fit_kwargs[%r] не является фиксацией параметра: пропущен",
+                key)
+            continue
+
+        if not name or name.isdigit():
+            raise StageExecutionError(
+                f"fit_kwargs: неразборчивый ключ фиксации {key!r}",
+                code="fit_kwargs_invalid",
+                key=key,
+            )
+
+        try:
+            number = float(value)
+        except (TypeError, ValueError) as exc:
+            raise StageExecutionError(
+                f"fit_kwargs[{key!r}]={value!r} не приводится к float",
+                code="fit_kwargs_invalid",
+                key=key,
+                value=repr(value),
+            ) from exc
+
+        if not math.isfinite(number):
+            raise StageExecutionError(
+                f"fit_kwargs[{key!r}]={number!r} не является конечным числом",
+                code="fit_kwargs_invalid",
+                key=key,
+            )
+
+        fixed[name] = (number, number)
+
+    return fixed
+
+
 def _call_scipy_fit(
     dist,
-    values: np.ndarray,
-    bounds: _Bounds | None,
-    config: Config,
+    values: Sequence[float],
+    family_bounds: Mapping[str, tuple[float, float]] | None,
+    family: DistributionFamily,
+    *,
+    config: Config | None = None,
 ):
-    """Вызывает ``scipy.stats.fit`` с воспроизводимым оптимизатором.
+    """Вызывает ``scipy.stats.fit``, транслируя ``fit_kwargs`` в ``bounds``.
+
+    ``floc``/``fscale``/``f<param>`` НЕ передаются в ``stats.fit``: там таких
+    аргументов нет, фиксация выполняется границами с равными концами.
+    ``optimizer`` не подменяется: ``scipy`` по умолчанию использует
+    детерминированный оптимизатор, поэтому ``seed`` для подгонки не нужен.
 
     Args:
         dist: объект распределения ``scipy.stats``.
         values: наблюдения.
-        bounds: границы параметров.
-        config: конфигурация сессии (источник ``seed``).
+        family_bounds: границы shape/дискретных параметров из ``_default_bounds``;
+            ``None`` трактуется как пустой словарь.
+        family: описание семейства (источник ``fit_kwargs``).
+        config: конфигурация сессии; в подгонке не участвует (оставлена для
+            совместимости сигнатуры).
 
     Returns:
         FitResult: результат подгонки ``scipy.stats.fit``.
+
+    Raises:
+        StageExecutionError: при конфликте фиксации с bounds
+            (``code="fit_bounds_conflict"``), некорректных ``fit_kwargs``
+            (``code="fit_kwargs_invalid"``) или ошибке ``stats.fit``
+            (``code="fit_failed"``).
     """
-    optimizer = partial(optimize.differential_evolution, seed=int(config.seed))
-    try:
-        return stats.fit(dist, values, bounds=bounds, optimizer=optimizer)
-    except TypeError:
-        logger.debug(
-            "scipy.stats.fit не принял optimizer=...: повтор без фиксированного seed"
+    family_bounds = dict(family_bounds
+                         or {})  # BUG-1: None → {} до первого использования
+
+    translated = _fixes_to_bounds(family.fit_kwargs)
+
+    overlap = set(translated) & set(family_bounds)
+    if overlap:
+        raise StageExecutionError(
+            f"fit_family({family.id.value}): параметры {sorted(overlap)} "
+            "одновременно в bounds и в fit_kwargs",
+            code="fit_bounds_conflict",
+            distribution=family.id.value,
+            overlap=sorted(overlap),
         )
-        return stats.fit(dist, values, bounds=bounds)
+
+    bounds: dict[str, tuple[float, float]] = {**family_bounds, **translated}
+
+    logger.debug(
+        "stats.fit(%s): bounds=%s, optimizer=scipy-default",
+        family.id,
+        {
+            name: tuple(interval)
+            for name, interval in bounds.items()
+        },
+    )
+
+    try:
+        return stats.fit(dist, values, bounds=bounds or None)
+    except Exception as exc:  # noqa: BLE001 - причина уходит в StageExecutionError
+        raise StageExecutionError(
+            f"fit_family({family.id.value}): {exc}",
+            code="fit_failed",
+            distribution=family.id.value,
+        ) from exc
 
 
 def _check_finite_params(family: DistributionFamily,
@@ -346,12 +460,14 @@ def fit_family(
             ``int(max(values))``, но ниже ``config.computation.binomial_n``).
 
     Returns:
-        ParameterEstimates: оценки параметров, флаги успеха, ``loglik`` и предупреждения.
+        ParameterEstimates: оценки параметров, флаг сходимости, ``loglik``
+        и предупреждения.
 
     Raises:
-        ValueError: если наблюдений нет или границы подгонки некорректны.
-        RuntimeError: если ``scipy.stats.fit`` завершился исключением.
-        StageExecutionError: если оценки содержат ``inf``/``NaN``
+        ValueError: если наблюдений нет или ``n`` биномиального закона некорректно.
+        StageExecutionError: если ``scipy.stats.fit`` завершился исключением
+            (``code="fit_failed"``), фиксация конфликтует с bounds
+            (``code="fit_bounds_conflict"``) или оценки нечисловые
             (``code="fit_non_finite_params"``).
     """
     data = np.asarray(values, dtype=float)
@@ -364,33 +480,16 @@ def fit_family(
     dist = scipy_dist(family.id)
 
     try:
-        result = _call_scipy_fit(dist, data, bounds, config)
-    except Exception as exc:  # noqa: BLE001 - разбор причины ниже
-        if not _is_bounds_error(exc):
-            logger.warning("подгонка %s не удалась: %s", family.id, exc)
-            raise RuntimeError(
-                f"подгонка {family.id!r} не удалась: {exc}") from exc
-        relaxed = _fallback_bounds(family, bounds, fixed)
-        logger.warning(
-            "подгонка %s: scipy отверг границы (%s); повтор с расширенными границами",
-            family.id,
-            exc,
-        )
-        try:
-            result = _call_scipy_fit(dist, data, relaxed, config)
-        except Exception as exc2:  # noqa: BLE001
-            logger.warning(
-                "подгонка %s не удалась и с расширенными границами: %s",
-                family.id, exc2)
-            raise RuntimeError(
-                f"подгонка {family.id!r} не удалась даже с расширенными границами: {exc2}"
-            ) from exc2
-        bounds = relaxed
-        if relaxed.get("loc") == (0.0, 0.0):
-            fixed.setdefault("loc", 0.0)
-        warnings_list.append(
-            _warn("fit_bounds_relaxed",
-                  "исходные границы отвергнуты scipy: применены расширенные"))
+        result = _call_scipy_fit(dist, data, bounds, family, config=config)
+    except CoreError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - прочие причины scipy
+        logger.warning("подгонка %s не удалась: %s", family.id, exc)
+        raise StageExecutionError(
+            f"fit_family({family.id.value}): {exc}",
+            code="fit_failed",
+            distribution=family.id.value,
+        ) from exc
 
     raw_params = tuple(float(value) for value in np.atleast_1d(result.params))
     names = _param_names(family, len(raw_params), warnings_list)
@@ -402,12 +501,26 @@ def fit_family(
 
     _check_finite_params(family, params)
 
-    success = bool(getattr(result, "success", True))
-    loglik = _to_loglik(getattr(result, "nllf", None))
+    success = bool(getattr(result, "success", False))
     if not success:
+        message = getattr(result, "message", None)
         warnings_list.append(
-            _warn("fit_not_converged", "оптимизатор не подтвердил сходимость"))
+            _warn(
+                "fit_not_converged",
+                f"оптимизатор не подтвердил сходимость: {message or 'причина не указана'}",
+            ))
 
+    loglik = _to_loglik(getattr(result, "nllf", None))
+
+    logger.debug(
+        "fit_family(%s): success=%s, params=%s",
+        family.id,
+        success,
+        {
+            name: round(value, 6)
+            for name, value in params.items()
+        },
+    )
     return ParameterEstimates(
         distribution=family.id,
         params=params,
