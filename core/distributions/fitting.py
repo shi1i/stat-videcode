@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import math
 from typing import Any, Iterable, Mapping, Sequence
+import warnings
 
 import numpy as np
 from scipy import stats
@@ -143,6 +144,62 @@ def _default_bounds(family: DistributionFamily, values: np.ndarray) -> _Bounds:
 
         case _:
             return {}
+
+
+def _fit_continuous_native(
+    family: DistributionFamily,
+    values: np.ndarray,
+) -> tuple[tuple[float, ...], float | None]:
+    """Подгоняет continuous-закон через ``dist.fit`` (локальный Nelder-Mead).
+
+    ``scipy.stats.fit`` по умолчанию использует ``differential_evolution``, который
+    на гладкой ML-задаче с широкими bounds для shape-параметров сходится плохо:
+    shape находит, а ``scale`` оставляет стартовым (``1.0``). Классический
+    ``rv_continuous.fit`` — локальный детерминированный поиск, нативно принимает
+    ``floc``/``fscale``.
+
+    Args:
+        family: описание continuous-семейства.
+        values: наблюдения (непустой массив).
+
+    Returns:
+        tuple[tuple[float, ...], float | None]: параметры в порядке ``dist.fit``
+        (shape…, loc, scale) и логарифм правдоподобия; ``None``, если посчитать
+        не удалось.
+    """
+    dist = scipy_dist(family.id)
+
+    fixed_kwargs: dict[str, float] = {}
+    for key, value in family.fit_kwargs.items():
+        if key in ("loc", "scale"):  # стиль {"loc": 0} → floc
+            fixed_kwargs[f"f{key}"] = float(value)
+        elif key.startswith("f"):  # стиль {"floc": 0} — как есть
+            fixed_kwargs[key] = float(value)
+        else:
+            logger.debug(
+                "fit_kwargs[%r] не является фиксацией параметра: пропущен",
+                key)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        params = dist.fit(values, **fixed_kwargs)
+
+    raw = tuple(float(value) for value in np.atleast_1d(params))
+
+    loglik: float | None = None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            total = float(np.sum(dist.logpdf(values, *raw)))
+        if math.isfinite(total):
+            loglik = total
+    except Exception:  # noqa: BLE001 - loglik не критичен для результата
+        logger.debug("loglik для %s не посчитан", family.id)
+        loglik = None
+
+    logger.debug("dist.fit(%s): params=%s", family.id,
+                 [round(value, 6) for value in raw])
+    return raw, loglik
 
 
 def _fallback_bounds(
@@ -450,7 +507,17 @@ def fit_family(
     config: Config,
     n_hint: int | None = None,
 ) -> ParameterEstimates:
-    """Подгоняет параметры одного закона через ``scipy.stats.fit``.
+    """Подгоняет параметры одного закона.
+
+    Непрерывные законы — через ``dist.fit`` (``_fit_continuous_native``, локальный
+    Nelder-Mead, детерминированный). Дискретные (``poisson``, ``binomial``) — через
+    ``scipy.stats.fit`` (``_call_scipy_fit``) с конечными bounds.
+
+    Для непрерывных законов ``success=True`` означает «запись для запрошенного
+    семейства создана», а не «качество подгонки хорошее»: вырожденные оценки
+    (``inf``/``nan``, например ``gamma`` на данных с отрицательными значениями)
+    фиксируются предупреждением, а не ошибкой. Качество оценивают критерии S9.
+    Для дискретных законов нечисловые оценки остаются ошибкой стадии.
 
     Args:
         family: описание семейства.
@@ -465,8 +532,8 @@ def fit_family(
 
     Raises:
         ValueError: если наблюдений нет или ``n`` биномиального закона некорректно.
-        StageExecutionError: если ``scipy.stats.fit`` завершился исключением
-            (``code="fit_failed"``), фиксация конфликтует с bounds
+        StageExecutionError: для дискретных законов — если подгонка завершилась
+            исключением (``code="fit_failed"``), фиксация конфликтует с bounds
             (``code="fit_bounds_conflict"``) или оценки нечисловые
             (``code="fit_non_finite_params"``).
     """
@@ -477,8 +544,57 @@ def fit_family(
     bounds, fixed, warnings_list = _resolve_bounds(family, data, config,
                                                    n_hint)
     warnings_list = _dedupe([*family_warnings(family.id), *warnings_list])
-    dist = scipy_dist(family.id)
 
+    # --- continuous: классический dist.fit (Nelder-Mead) -------------------
+    if not family.is_discrete:
+        try:
+            raw_params, loglik = _fit_continuous_native(family, data)
+        except Exception as exc:  # noqa: BLE001 - деградация, не ошибка стадии
+            logger.warning("подгонка %s (native) не удалась: %s", family.id,
+                           exc)
+            warnings_list.append(
+                _warn("fit_failed", f"dist.fit({family.id.value}): {exc}"))
+            return ParameterEstimates(
+                distribution=family.id,
+                params={},
+                fixed=dict(fixed),
+                success=True,
+                loglik=None,
+                method="scipy.dist.fit",
+                warnings=_dedupe(warnings_list),
+            )
+
+        names = _param_names(family, len(raw_params), warnings_list)
+        params = dict(zip(names, raw_params))
+        try:
+            _check_finite_params(family, params)
+        except StageExecutionError as exc:
+            # Вырожденная ML-оценка (support не согласован с данными) —
+            # фиксируем предупреждением; params оставляем как есть, чтобы
+            # S6-S9 увидели nan и отранжировали закон вниз.
+            logger.warning("подгонка %s: %s", family.id, exc.message)
+            warnings_list.append(_warn(exc.code, exc.message))
+
+        logger.debug(
+            "fit_family(%s): method=scipy.dist.fit, params=%s",
+            family.id,
+            {
+                name: round(value, 6)
+                for name, value in params.items()
+            },
+        )
+        return ParameterEstimates(
+            distribution=family.id,
+            params=params,
+            fixed=dict(fixed),
+            success=True,
+            loglik=loglik,
+            method="scipy.dist.fit",
+            warnings=_dedupe(warnings_list),
+        )
+
+    # --- discrete: scipy.stats.fit с конечными bounds ----------------------
+    dist = scipy_dist(family.id)
     try:
         result = _call_scipy_fit(dist, data, bounds, family, config=config)
     except CoreError:
@@ -499,7 +615,7 @@ def fit_family(
         params["n"] = float(int(round(params["n"])))
         fixed["n"] = params["n"]
 
-    _check_finite_params(family, params)
+    _check_finite_params(family, params)  # для discrete — по-прежнему raise
 
     success = bool(getattr(result, "success", False))
     if not success:
@@ -513,7 +629,7 @@ def fit_family(
     loglik = _to_loglik(getattr(result, "nllf", None))
 
     logger.debug(
-        "fit_family(%s): success=%s, params=%s",
+        "fit_family(%s): method=scipy.stats.fit, success=%s, params=%s",
         family.id,
         success,
         {
@@ -524,7 +640,7 @@ def fit_family(
     return ParameterEstimates(
         distribution=family.id,
         params=params,
-        fixed=fixed,
+        fixed=dict(fixed),
         success=success,
         loglik=loglik,
         method="scipy.stats.fit",
