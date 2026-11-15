@@ -24,8 +24,6 @@ def validate_context(context: DataContext) -> list[StageError]:
         list[StageError]: найденные проблемы (пустой список при корректном контексте).
     """
     errors: list[StageError] = []
-    field_lower = "lower_bound"
-    field_upper = "upper_bound"
 
     if (context.lower_bound is not None and context.upper_bound is not None
             and context.lower_bound >= context.upper_bound):
@@ -33,12 +31,23 @@ def validate_context(context: DataContext) -> list[StageError]:
             StageError(
                 code="invalid_bounds",
                 message="нижняя граница должна быть меньше верхней",
-                field=field_lower,
+                field="lower_bound",
                 stage_id=StageId.S1,
                 details={
                     "lower_bound": context.lower_bound,
                     "upper_bound": context.upper_bound,
                 },
+            ))
+
+    if context.is_discrete and context.lower_bound is not None and context.lower_bound < 0:
+        errors.append(
+            StageError(
+                code="data_validation",
+                message=
+                "дискретная величина не может иметь отрицательную нижнюю границу",
+                field="lower_bound",
+                stage_id=StageId.S1,
+                details={"lower_bound": context.lower_bound},
             ))
 
     if context.is_discrete and context.upper_bound is not None:
@@ -48,7 +57,7 @@ def validate_context(context: DataContext) -> list[StageError]:
                     code="invalid_bounds",
                     message=
                     "для дискретной величины верхняя граница должна быть целой",
-                    field=field_upper,
+                    field="upper_bound",
                     stage_id=StageId.S1,
                     details={"upper_bound": context.upper_bound},
                 ))

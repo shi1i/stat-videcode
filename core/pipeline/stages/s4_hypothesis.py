@@ -131,12 +131,15 @@ def describe_control_point(state: SessionState) -> ControlPoint:
 def run(state: SessionState, params: S4Params) -> StageResult:
     """Формирует список кандидатов-законов и фиксирует выбранные.
 
+    Пустой ``params.families`` (``[]`` или ``None``) трактуется как «не переопределяем»:
+    запускаются эвристики, ``mode="auto"`` (§5.18).
+
     Args:
         state: состояние сессии (мутируется: ``hypothesis``).
         params: параметры CP4.
 
     Returns:
-        StageResult: ``outputs`` с ``candidates``, ``selected``, ``heuristics``.
+        StageResult: ``outputs`` с ``hypothesis``, ``candidates``, ``selected``, ``heuristics``.
     """
     candidates = suggest_candidates(state)
     if not candidates:
@@ -153,20 +156,7 @@ def run(state: SessionState, params: S4Params) -> StageResult:
         )
 
     warnings: list[str] = []
-    if params.families is not None:
-        if not params.families:
-            return StageResult.failure(
-                StageId.S4,
-                [
-                    StageError(
-                        code="empty_selection",
-                        message="список законов пуст",
-                        field="families",
-                        stage_id=StageId.S4,
-                    )
-                ],
-                revision=0,
-            )
+    if params.families:  # fix: пустой список — это «не переопределяем» (§5.18)
         selected = list(dict.fromkeys(params.families))
         mode = params.mode or "manual"
     else:
@@ -177,9 +167,20 @@ def run(state: SessionState, params: S4Params) -> StageResult:
         mode = params.mode or "auto"
 
     if not selected:
-        selected = [candidate.distribution for candidate in candidates[:3]]
-        warnings.append(
-            "автоотбор не дал кандидатов: взяты первые три по баллам")
+        logger.info("S4: эвристики не дали ни одного кандидата")
+        return StageResult.failure(
+            StageId.S4,
+            [
+                StageError(
+                    code="empty_selection",
+                    message=
+                    "эвристики не отобрали ни одного закона; задайте families вручную",
+                    field="families",
+                    stage_id=StageId.S4,
+                )
+            ],
+            revision=0,
+        )
 
     selection = HypothesisSelection(
         candidates=candidates,

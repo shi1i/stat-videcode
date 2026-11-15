@@ -115,14 +115,34 @@ def test_validate_dataset_rejects_fractional_discrete_values() -> None:
     assert any(error.code == "discrete_violation" for error in errors)
 
 
-def test_validate_context_accepts_valid_and_rejects_bad_bounds() -> None:
-    """Корректный дискретный контекст проходит; обратные границы — ошибка."""
-    good = DataContext(variable_type=VariableType.DISCRETE,
-                       lower_bound=0.0,
-                       upper_bound=10.0)
-    assert validate_context(good) == []
+def test_data_context_rejects_inverted_bounds_in_constructor() -> None:
+    """DataContext сам ловит lower >= upper на этапе pydantic."""
+    from pydantic import ValidationError
 
-    bad = DataContext(lower_bound=5.0, upper_bound=1.0)
-    errors = validate_context(bad)
+    with pytest.raises(ValidationError):
+        DataContext(lower_bound=5.0, upper_bound=1.0)
 
-    assert any(error.code == "invalid_bounds" for error in errors)
+
+def test_validate_context_rejects_semantic_violations() -> None:
+    """validate_context ловит то, что pydantic пропускает: отрицательная нижняя граница."""
+    context = DataContext(
+        variable_type=VariableType.DISCRETE,
+        lower_bound=-1.0,
+        upper_bound=10.0,
+    )
+
+    errors = validate_context(context)
+
+    assert errors, "ожидалась ошибка про отрицательную границу"
+    assert any(error.field == "lower_bound" for error in errors)
+
+
+def test_validate_context_accepts_valid() -> None:
+    """Корректный непрерывный контекст проходит без ошибок."""
+    context = DataContext(
+        lower_bound=0.0,
+        upper_bound=10.0,
+        variable_type=VariableType.CONTINUOUS,
+    )
+
+    assert validate_context(context) == []

@@ -6,6 +6,7 @@ from typing import Callable
 
 import numpy as np
 import pytest
+from scipy import stats
 
 from core.distributions.families import get_family
 from core.distributions.fitting import fit_all, fit_family
@@ -103,8 +104,12 @@ def test_binomial_respects_config_n(
 
 
 def test_maxwell_fits_successfully(config: Config) -> None:
-    """Закон Максвелла подгоняется без ошибок."""
-    values = np.random.default_rng(8).maxwell(1.0, 200)
+    """Закон Максвелла подгоняется без ошибок.
+
+    Выборка генерируется через ``scipy.stats.maxwell.rvs``: в
+    ``numpy.random.Generator`` метода ``maxwell`` нет (§7 CONTRACT.md).
+    """
+    values = stats.maxwell.rvs(loc=0.0, scale=1.0, size=200, random_state=8)
 
     estimates = fit_family(get_family(DistributionId.MAXWELL),
                            values,
@@ -112,6 +117,7 @@ def test_maxwell_fits_successfully(config: Config) -> None:
 
     assert estimates.success is True
     assert estimates.fixed["loc"] == 0.0
+    assert estimates.params["scale"] == pytest.approx(1.0, rel=0.3)
 
 
 def test_fisher_and_chi2_carry_warnings(config: Config) -> None:
