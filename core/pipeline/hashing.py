@@ -8,7 +8,8 @@ import logging
 from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
+from collections.abc import Mapping
 
 from pydantic import BaseModel
 

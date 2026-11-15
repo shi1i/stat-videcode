@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import logging
-from typing import Iterable
 
 from scipy import stats
 from scipy.stats import rv_continuous, rv_discrete

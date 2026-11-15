@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from collections import deque
-from typing import Iterable
 
 from core.enums import StageId, StageStatus
 
