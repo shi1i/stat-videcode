@@ -31,22 +31,7 @@ from core.domain.distributions import (
     TheoreticalFreqs,
     TheoreticalProbs,
 )
-from core.domain.enums import (
-    ArtifactKind,
-    BinningRule,
-    CriterionId,
-    DatasetSource,
-    Decision,
-    DistributionId,
-    DistributionKind,
-    FieldType,
-    ReportFormat,
-    SelectionRule,
-    StageId,
-    StageStatus,
-    TailMerging,
-    VariableType,
-)
+
 from core.domain.hypothesis import HypothesisCandidate, HypothesisSelection
 from core.domain.report import Report, ReportSection
 from core.domain.results import Artifact, StageError, StageResult
@@ -98,19 +83,4 @@ __all__ = [
     "EDF",
     "Histogram",
     "VariationSeries",
-    # enums
-    "ArtifactKind",
-    "BinningRule",
-    "CriterionId",
-    "DatasetSource",
-    "Decision",
-    "DistributionId",
-    "DistributionKind",
-    "FieldType",
-    "ReportFormat",
-    "SelectionRule",
-    "StageId",
-    "StageStatus",
-    "TailMerging",
-    "VariableType",
 ]

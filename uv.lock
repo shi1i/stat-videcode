@@ -362,6 +362,18 @@ wheels = [
 ]
 
 [[package]]
+name = "pytest-markdown-report"
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pytest" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/83/aa/35a252d5452258237b382fee0ada5b21297cfe40b95b5efc70e7c3920f96/pytest_markdown_report-0.2.0.tar.gz", hash = "sha256:e376f3c388989a443a16a98810878a2c1bb11cd160c3cc1297e565c724b61435", size = 187860, upload-time = "2026-07-15T09:55:12.178Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c5/f9/043769c4d09dc8f9edde805dddb639219b8a05a5167a0d8df5d8e5eb9cf3/pytest_markdown_report-0.2.0-py3-none-any.whl", hash = "sha256:240e18a0d8b7702e97869d88c70ac03aab9e062cde78e94a2f802d0b4069390a", size = 9728, upload-time = "2026-07-15T09:55:10.867Z" },
+]
+
+[[package]]
 name = "python-dateutil"
 version = "4.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -454,6 +466,7 @@ dependencies = [
     { name = "pandas" },
     { name = "pydantic" },
     { name = "pytest" },
+    { name = "pytest-markdown-report" },
     { name = "scipy" },
 ]
 
@@ -464,6 +477,7 @@ requires-dist = [
     { name = "pandas", specifier = ">=3.1.1" },
     { name = "pydantic", specifier = ">=2.14.3" },
     { name = "pytest", specifier = ">=9.2.0" },
+    { name = "pytest-markdown-report", specifier = ">=0.2.0" },
     { name = "scipy", specifier = ">=1.18.1" },
 ]
 
