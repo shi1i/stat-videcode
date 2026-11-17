@@ -68,15 +68,16 @@ def _expected_input_hash(
         str: sha256 входов стадии.
     """
     upstream_hashes: dict[StageId, str] = {}
-    for dependency in sorted(DEPENDENCIES[stage_id], key=lambda item: item.order):
+    for dependency in sorted(DEPENDENCIES[stage_id],
+                             key=lambda item: item.order):
         if hashes is not None and dependency in hashes:
             upstream_hashes[dependency] = hashes[dependency]
             continue
         result = state.result(dependency)
-        upstream_hashes[dependency] = result.input_hash if result is not None else ""
-    return compute_input_hash(
-        stage_id, params, upstream_hashes, _payload_digest(state, stage_id)
-    )
+        upstream_hashes[
+            dependency] = result.input_hash if result is not None else ""
+    return compute_input_hash(stage_id, params, upstream_hashes,
+                              _payload_digest(state, stage_id))
 
 
 def _refresh_current_stage(state: SessionState) -> None:
@@ -87,26 +88,16 @@ def _refresh_current_stage(state: SessionState) -> None:
     """
     for stage_id in ORDER:
         result = state.result(stage_id)
-        if result is not None and result.status in (StageStatus.AWAITING_INPUT, StageStatus.FAILED):
+        if result is not None and result.status in (StageStatus.AWAITING_INPUT,
+                                                    StageStatus.FAILED):
             state.current_stage = stage_id
             return
     state.current_stage = None
 
 
-def _mark_stale(state: SessionState, stage_ids: frozenset[StageId] | set[StageId]) -> frozenset[StageId]:
-    """Помечает перечисленные стадии как ``STALE``.
-
-    Стадии, у которых уже есть результат, получают новую ревизию в истории
-    (прежние ревизии сохраняются, ``outputs`` актуальной записи очищаются).
-    Стадии без результата просто получают статус ``STALE`` без записи в историю.
-
-    Args:
-        state: состояние сессии (мутируется).
-        stage_ids: инвалидируемые стадии.
-
-    Returns:
-        frozenset[StageId]: фактически затронутые стадии.
-    """
+def _mark_stale(
+        state: SessionState,
+        stage_ids: frozenset[StageId] | set[StageId]) -> frozenset[StageId]:
     touched: set[StageId] = set()
     for stage_id in ORDER:
         if stage_id not in stage_ids:
@@ -127,16 +118,17 @@ def _mark_stale(state: SessionState, stage_ids: frozenset[StageId] | set[StageId
                 "status": StageStatus.STALE,
                 "outputs": {},
                 "revision": _next_revision(state),
-            }
-        )
+            })
         state.set_result(stale)
         touched.add(stage_id)
     _refresh_current_stage(state)
-    logger.debug("инвалидированы стадии: %s", sorted(item.value for item in touched))
+    logger.debug("инвалидированы стадии: %s",
+                 sorted(item.value for item in touched))
     return frozenset(touched)
 
 
-def invalidate_from(state: SessionState, stage_id: StageId) -> frozenset[StageId]:
+def invalidate_from(state: SessionState,
+                    stage_id: StageId) -> frozenset[StageId]:
     """Помечает стадию и всех её потомков как ``STALE``, очищая ``outputs``.
 
     Args:
@@ -147,7 +139,8 @@ def invalidate_from(state: SessionState, stage_id: StageId) -> frozenset[StageId
         frozenset[StageId]: инвалидированные стадии (включая саму ``stage_id``).
     """
     affected = downstream(stage_id, include_self=True)
-    logger.debug("invalidate_from(%s): замыкание %d стадий", stage_id, len(affected))
+    logger.debug("invalidate_from(%s): замыкание %d стадий", stage_id,
+                 len(affected))
     return _mark_stale(state, affected)
 
 
@@ -167,15 +160,18 @@ def reset_stale(state: SessionState) -> frozenset[StageId]:
         current = state.result(stage_id)
         if current is None or current.status is not StageStatus.STALE:
             continue
-        state.results[stage_id] = current.model_copy(update={"status": StageStatus.PENDING})
+        state.results[stage_id] = current.model_copy(
+            update={"status": StageStatus.PENDING})
         reset.add(stage_id)
     if reset:
         _refresh_current_stage(state)
-        logger.debug("сброшены из STALE в PENDING: %s", sorted(item.value for item in reset))
+        logger.debug("сброшены из STALE в PENDING: %s",
+                     sorted(item.value for item in reset))
     return frozenset(reset)
 
 
-def can_reuse(state: SessionState, stage_id: StageId, new_input_hash: str) -> bool:
+def can_reuse(state: SessionState, stage_id: StageId,
+              new_input_hash: str) -> bool:
     """Проверяет, можно ли переиспользовать результат стадии.
 
     Переиспользование возможно, если стадия в статусе ``DONE`` и её ``input_hash``
@@ -207,7 +203,10 @@ def invalidate_incompatible(
     """Инвалидирует только тех потомков, чей пересчитанный ``input_hash`` изменился.
 
     Хэши пересчитываются в топологическом порядке: изменение ``input_hash`` стадии
-    каскадно влияет на её потомков.
+    каскадно влияет на её потомков. Параметры потомка берутся из его последнего
+    результата (``StageResult.params``), а не из ``stage_params``: стадии, выполненные
+    авто-прогоном, в ``stage_params`` не попадают, и сравнение с ``{}`` ложно
+    помечало бы их устаревшими.
 
     Args:
         state: состояние сессии (мутируется).
@@ -220,7 +219,8 @@ def invalidate_incompatible(
     hashes: dict[StageId, str] = {}
     for order_stage in ORDER:
         existing = state.result(order_stage)
-        hashes[order_stage] = existing.input_hash if existing is not None else ""
+        hashes[
+            order_stage] = existing.input_hash if existing is not None else ""
     hashes[stage_id] = new_input_hash
 
     scope = downstream(stage_id)
@@ -231,16 +231,42 @@ def invalidate_incompatible(
             continue
         current = state.result(order_stage)
         if current is None or current.status is not StageStatus.DONE:
-            hashes[order_stage] = current.input_hash if current is not None else ""
+            hashes[
+                order_stage] = current.input_hash if current is not None else ""
             continue
-        params = state.stage_params_of(order_stage)
-        expected = _expected_input_hash(state, order_stage, params, hashes=hashes)
+
+        # BUG C: параметры, которыми реально считался сохранённый input_hash.
+        params = dict(
+            current.params) if current.params else state.stage_params_of(
+                order_stage)
+        expected = _expected_input_hash(state,
+                                        order_stage,
+                                        params,
+                                        hashes=hashes)
+
+        logger.debug(
+            "invalidate_incompatible: %s current=%s expected=%s equal=%s",
+            order_stage.value,
+            (current.input_hash or "")[:8],
+            expected[:8],
+            current.input_hash == expected,
+        )
+
         if current.input_hash and current.input_hash == expected:
             hashes[order_stage] = expected
-            logger.debug("invalidate_incompatible: %s переиспользуется", order_stage)
             continue
+
         affected |= set(_mark_stale(state, {order_stage}))
-        hashes[order_stage] = ""
+
+        # BUG A (вариант A1): STALE должен нести актуальный input_hash,
+        # иначе «изменилось ли?» невозможно проверить по результату.
+        marked = state.result(order_stage)
+        if marked is not None:
+            state.results[order_stage] = marked.model_copy(
+                update={"input_hash": expected})
+
+        # BUG B: каскад должен видеть новый хэш потомка, а не "".
+        hashes[order_stage] = expected
 
     logger.debug(
         "invalidate_incompatible(%s): инвалидировано %d потомков",
@@ -250,4 +276,6 @@ def invalidate_incompatible(
     return frozenset(affected)
 
 
-__all__ = ["can_reuse", "invalidate_from", "invalidate_incompatible", "reset_stale"]
+__all__ = [
+    "can_reuse", "invalidate_from", "invalidate_incompatible", "reset_stale"
+]

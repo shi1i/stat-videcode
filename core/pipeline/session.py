@@ -381,17 +381,7 @@ class Session:
         new_params: dict | None = None,
         keep_downstream_if_compatible: bool = False,
     ) -> StageResult:
-        """Переигрывает стадию, инвалидируя downstream (§5 CONTRACT.md).
-
-        Args:
-            stage_id: переигрываемая стадия.
-            new_params: новые параметры стадии (``None`` — прежние).
-            keep_downstream_if_compatible: переиспользовать downstream при совпадении
-                ``input_hash``.
-
-        Returns:
-            StageResult: результат переигранной стадии.
-        """
+        """Переигрывает стадию, инвалидируя downstream (§5 CONTRACT.md)."""
         spec = get_spec(stage_id)
         control_point = self.control_point(stage_id)
 
