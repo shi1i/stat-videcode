@@ -1,10 +1,25 @@
 from dataclasses import dataclass
 from typing import Any, Literal
 
-Field = Literal["title", "text", "body", "progress", "image"]
-ALL_FIELDS: tuple[Field, ...] = ("title", "text", "body", "progress", "image")
+from ui.config_forms import CONFIG_FORMS
 
-MessageKind = Literal["data", "error", "done"]
+Field = Literal["title", "text", "body", "progress", "image", "form"]
+ALL_FIELDS: tuple[Field, ...] = (
+    "title",
+    "text",
+    "body",
+    "progress",
+    "image",
+    "form",
+)
+
+MessageKind = Literal[
+    "data",
+    "error",
+    "done",
+    "session_ready",
+    "session_error",
+]
 # (kind, slide_id, payload)
 Message = tuple[MessageKind, str, Any]
 
@@ -17,6 +32,7 @@ class SlideSpec:
     title: str
     hint: str
     fields: tuple[Field, ...]
+    kind: Literal["data", "form"] = "data"
 
     def __post_init__(self) -> None:
         if not self.slide_id:
@@ -27,9 +43,26 @@ class SlideSpec:
         if len(set(self.fields)) != len(self.fields):
             raise ValueError(
                 f"{self.slide_id}: повторяющиеся поля {self.fields}")
+        if self.kind == "form" and self.fields != ("form", ):
+            raise ValueError(
+                f"{self.slide_id}: у слайда-формы должно быть только поле form"
+            )
+        if self.kind == "data" and "form" in self.fields:
+            raise ValueError(
+                f"{self.slide_id}: поле form допустимо только при kind='form'")
 
 
-SLIDES: tuple[SlideSpec, ...] = (
+CONFIG_SLIDES: tuple[SlideSpec, ...] = tuple(
+    SlideSpec(
+        form.slide_id,
+        form.title,
+        form.hint,
+        ("form", ),
+        kind="form",
+    ) for form in CONFIG_FORMS
+)
+
+SLIDES: tuple[SlideSpec, ...] = CONFIG_SLIDES + (
     SlideSpec("slide_1", "Знакомство", "Профиль пользователя",
               ("title", "text")),
     SlideSpec("slide_2", "Документы", "Список документов и скан первого",
@@ -46,4 +79,7 @@ SLIDES: tuple[SlideSpec, ...] = (
               ("title", "text", "image")),
 )
 
-__all__ = ["SLIDES", "SlideSpec", "Message", "ALL_FIELDS", "Field", "MessageKind"]
+__all__ = [
+    "ALL_FIELDS", "CONFIG_SLIDES", "Field", "Message", "MessageKind", "SLIDES",
+    "SlideSpec"
+]

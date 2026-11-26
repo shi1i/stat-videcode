@@ -20,11 +20,11 @@
 from __future__ import annotations
 
 import queue
-from typing import Any
+from typing import Any, Callable
 
 import customtkinter as ctk
 
-from ui.data import DataProvider, MockDataProvider
+from ui.data import DataProvider, MockDataProvider, MockSessionFactory
 from ui.models import SLIDES, Message, MessageKind, SlideSpec
 from ui.sheduler import QueuePump
 from ui.utils import validate_payload
@@ -42,6 +42,7 @@ class SliderApp(ctk.CTk):
         self,
         provider: DataProvider | None = None,
         specs: tuple[SlideSpec, ...] = SLIDES,
+        init_session: Callable[[str], Any] | None = None,
     ) -> None:
         super().__init__()
         ctk.set_appearance_mode("System")
@@ -51,10 +52,17 @@ class SliderApp(ctk.CTk):
         self.geometry("900x600")
         self.minsize(780, 520)
 
+        self._starting = False
         self._queue: queue.Queue[Message] = queue.Queue()
         self._provider: DataProvider = MockDataProvider(
         ) if provider is None else provider
-        self._worker = LoadWorker(self._provider, self._queue)
+        # init_session(raw_json) в реальной сборке создаёт
+        # Session(Config.from_json(raw_json)); по умолчанию — мок для UI.
+        self._worker = LoadWorker(
+            self._provider,
+            self._queue,
+            init_session if init_session is not None else MockSessionFactory(),
+        )
         self._pump = QueuePump(self._queue, self.after, self.after_cancel,
                                self._on_message)
         self._wrap_job: Any = None
@@ -126,6 +134,26 @@ class SliderApp(ctk.CTk):
         )
         self.status_label.grid(row=0, column=2, sticky="ew", padx=12)
 
+        self.reset_btn = ctk.CTkButton(
+            bottom,
+            text="Сбросить к умолчаниям",
+            width=190,
+            fg_color=("gray70", "gray30"),
+            hover_color=("gray60", "gray40"),
+            command=self._reset_config,
+        )
+        self.reset_btn.grid(row=0, column=3, padx=(0, 8), pady=12)
+        self.reset_btn.grid_remove()
+
+        self.start_btn = ctk.CTkButton(
+            bottom,
+            text="Инициализировать сессию",
+            width=200,
+            command=self._submit_config,
+        )
+        self.start_btn.grid(row=0, column=4, padx=(0, 8), pady=12)
+        self.start_btn.grid_remove()
+
         self.reload_btn = ctk.CTkButton(
             bottom,
             text="Обновить данные",
@@ -134,18 +162,35 @@ class SliderApp(ctk.CTk):
             hover_color=("gray60", "gray40"),
             command=self._reload_current,
         )
-        self.reload_btn.grid(row=0, column=3, padx=(0, 20), pady=12)
+        self.reload_btn.grid(row=0, column=5, padx=(0, 20), pady=12)
 
     def _sync_navigation(self) -> None:
         view = self.deck.current_view
-        self.stage_title.configure(
-            text=f"Этап {self.deck.index + 1}. {view.spec.title}")
+        if self.deck.current_is_form:
+            stage_text = view.spec.title
+        else:
+            stage_text = f"Этап {self.deck.index + 1}. {view.spec.title}"
+        self.stage_title.configure(text=stage_text)
         self.counter_label.configure(
             text=f"Слайд {self.deck.index + 1} из {self.deck.count}")
         self.back_btn.configure(
             state="normal" if self.deck.can_go_prev() else "disabled")
         self.next_btn.configure(
             state="normal" if self.deck.can_go_next() else "disabled")
+        self._sync_actions()
+
+    def _sync_actions(self) -> None:
+        """Показывает кнопку старта только на формах, обновление — на данных."""
+        if self.deck.current_is_form:
+            self.start_btn.grid()
+            self.start_btn.configure(
+                state="disabled" if self._starting else "normal")
+            self.reset_btn.grid()
+            self.reload_btn.grid_remove()
+        else:
+            self.start_btn.grid_remove()
+            self.reset_btn.grid_remove()
+            self.reload_btn.grid()
 
     def _refresh_status(self) -> None:
         stats = self.deck.count_by_state()
@@ -156,10 +201,15 @@ class SliderApp(ctk.CTk):
             parts.append(f"ошибок {stats[STATE_ERROR]}")
         if stats[STATE_IDLE]:
             parts.append(f"не запрошено {stats[STATE_IDLE]}")
-        self.status_label.configure(text="   ·   ".join(parts))
+        self.status_label.configure(text="   ·   ".join(parts),
+                                    text_color=("gray30", "gray70"))
 
         pending = self._worker.is_pending(self.deck.current_id)
-        self.reload_btn.configure(state="disabled" if pending else "normal")
+        self.reload_btn.configure(
+            state="disabled"
+            if pending or self.deck.current_is_form or self._starting else
+            "normal")
+        self._sync_actions()
 
     # ---------- навигация (работает независимо от загрузки) ----------
 
@@ -188,10 +238,54 @@ class SliderApp(ctk.CTk):
     def _reload_current(self) -> None:
         self.start_loading(self.deck.current_id)
 
+    def _go_to(self, slide_id: str) -> None:
+        if self.deck.go_to(slide_id):
+            self._sync_navigation()
+            self._ensure_visible()
+            self._refresh_status()
+
+    # ---------- инициализация сессии ----------
+
+    def _reset_config(self) -> None:
+        """Возвращает все конфиг-формы к дефолтам Config()."""
+        if self._starting:
+            return
+        self.deck.reset_config()
+        self._refresh_status()
+
+    def _submit_config(self) -> None:
+        """Валидирует формы и отправляет JSON конфига в worker."""
+        if self._starting:
+            return
+
+        errors = self.deck.validate_config()
+        if errors:
+            invalid = self.deck.first_invalid_id(errors)
+            if invalid is not None:
+                self._go_to(invalid)
+            self.deck.show_config_message(
+                "Проверьте поля: найдено ошибок — "
+                f"{len(errors)}.",
+                error=True,
+            )
+            return
+
+        raw_json = self.deck.config_json()
+        self._starting = True
+        self._sync_actions()
+        self.status_label.configure(text="Инициализация сессии...")
+        if not self._worker.start_session(raw_json):
+            self._starting = False
+            self._sync_actions()
+            self.deck.show_config_message(
+                "Инициализация уже выполняется.", error=True)
+
     # ---------- публичный контракт ----------
 
     def ensure_loaded(self, slide_id: str) -> bool:
         """Запрос данных, если их ещё нет. True — стартовала новая загрузка."""
+        if self.deck.is_form(slide_id):
+            return False
         view = self.deck.get(slide_id)
         if view is None or view.state == STATE_DATA:
             return False
@@ -199,6 +293,8 @@ class SliderApp(ctk.CTk):
 
     def start_loading(self, slide_id: str) -> bool:
         """Placeholder + фоновая загрузка. False — слайд занят или неизвестен."""
+        if self.deck.is_form(slide_id):
+            return False
         view = self.deck.get(slide_id)
         if view is None:
             return False
@@ -206,14 +302,17 @@ class SliderApp(ctk.CTk):
         if not self._worker.start(slide_id):
             return False
 
-        view.show_loading()
+        if hasattr(view, "show_loading"):
+            view.show_loading()
         self._refresh_status()
         return True
 
     def _apply_data(self, slide_id: str, payload: Any) -> None:
         """Хук применения данных (главный поток): валидация + обновление слайда."""
+        if self.deck.is_form(slide_id):
+            return
         view = self.deck.get(slide_id)
-        if view is None:
+        if view is None or not hasattr(view, "apply_data"):
             return
 
         try:
@@ -225,8 +324,10 @@ class SliderApp(ctk.CTk):
 
     def _apply_error(self, slide_id: str, error_text: Any) -> None:
         """Хук обработки ошибки (главный поток)."""
+        if self.deck.is_form(slide_id):
+            return
         view = self.deck.get(slide_id)
-        if view is None:
+        if view is None or not hasattr(view, "show_error"):
             return
 
         try:
@@ -259,11 +360,46 @@ class SliderApp(ctk.CTk):
                 self._apply_error(slide_id, payload)
             case "done":
                 self._on_done(slide_id)
+            case "session_ready":
+                self._on_session_ready(payload)
+                return
+            case "session_error":
+                self._on_session_error(payload)
+                return
             case _:
                 print(f"[app] неизвестный тип сообщения: {kind!r}")
                 return
 
         self._refresh_status()
+
+    def _on_session_ready(self, payload: Any) -> None:
+        """Сессия создана: уходим с форм на первый содержательный слайд."""
+        self._starting = False
+        self.deck.clear_config_errors()
+        first = self.deck.first_data_id()
+        if first is not None:
+            self._go_to(first)
+        else:
+            self._sync_navigation()
+        self._refresh_status()
+        self.status_label.configure(
+            text="Сессия инициализирована пользовательским конфигом.",
+            text_color=("gray30", "gray70"),
+        )
+
+    def _on_session_error(self, payload: Any) -> None:
+        """Ошибка инициализации: остаёмся на форме и показываем причину."""
+        self._starting = False
+        self._refresh_status()
+        text = str(payload or "неизвестная ошибка")
+        self.deck.show_config_message(
+            f"Не удалось инициализировать сессию: {text}",
+            error=True,
+        )
+        self.status_label.configure(
+            text="Ошибка инициализации сессии.",
+            text_color=("#B00020", "#FF7A7A"),
+        )
 
     # ---------- адаптивная ширина ----------
 

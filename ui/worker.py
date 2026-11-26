@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import queue
 import threading
+from typing import Any, Callable
 
 from ui.data import DataProvider
 from ui.models import Message
@@ -11,12 +12,18 @@ from ui.utils import decode_images
 class LoadWorker:
     """Фоновые загрузки. Знает только про DataProvider и queue.Queue."""
 
-    def __init__(self, provider: DataProvider,
-                 out_queue: queue.Queue[Message]) -> None:
+    def __init__(
+        self,
+        provider: DataProvider,
+        out_queue: queue.Queue[Message],
+        init_session: Callable[[str], Any] | None = None,
+    ) -> None:
         self._provider = provider
         self._queue = out_queue
+        self._init_session = init_session
         self._lock = threading.Lock()
         self._in_flight: set[str] = set()
+        self._session_in_flight = False
 
     def is_pending(self, slide_id: str) -> bool:
         with self._lock:
@@ -36,6 +43,39 @@ class LoadWorker:
             daemon=True,
         ).start()
         return True
+
+    def start_session(self, raw_json: str) -> bool:
+        """Инициализирует сессию по JSON конфига в фоновом потоке.
+
+        Returns:
+            bool: False — инициализация уже идёт или фабрика не задана.
+        """
+        with self._lock:
+            if self._session_in_flight or self._init_session is None:
+                return False
+            self._session_in_flight = True
+
+        threading.Thread(
+            target=self._run_session,
+            args=(raw_json, ),
+            name="init-session",
+            daemon=True,
+        ).start()
+        return True
+
+    def _run_session(self, raw_json: str) -> None:
+        """Тело потока: создание сессии и публикация результата в очередь."""
+        try:
+            assert self._init_session is not None
+            result = self._init_session(raw_json)
+        except Exception as exc:
+            self._queue.put(
+                ("session_error", "", f"{type(exc).__name__}: {exc}"))
+        else:
+            self._queue.put(("session_ready", "", result))
+        finally:
+            with self._lock:
+                self._session_in_flight = False
 
     def _run(self, slide_id: str) -> None:
         """Тело потока: fetch_data() + декодирование изображений + queue.put().

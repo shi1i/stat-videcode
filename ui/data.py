@@ -2,6 +2,7 @@ import random
 import time
 from typing import Any, Protocol
 
+from core.domain.config import Config
 from ui.utils import make_stub_image
 
 MOCK_DATA: dict[str, dict[str, Any]] = {
@@ -92,4 +93,30 @@ class MockDataProvider:
         payload["received_at"] = time.strftime("%H:%M:%S")
         return payload
 
-__all__ = ["MockDataProvider", "DataProvider", "MOCK_IMAGES", "MOCK_DATA"]
+
+class MockSessionFactory:
+    """Заглушка инициализации сессии по JSON пользовательского конфига.
+
+    Валидирует строку тем же ``Config.from_json``, что и реальный worker,
+    и возвращает описание «созданной» сессии. Позволяет запускать UI без ядра.
+    """
+
+    def __init__(self, latency: float = 0.2) -> None:
+        self._latency = latency
+
+    def __call__(self, raw_json: str) -> dict[str, Any]:
+        config = Config.from_json(raw_json)
+        time.sleep(self._latency)
+        return {
+            "title": config.title,
+            "config": config.model_dump(mode="json"),
+        }
+
+
+__all__ = [
+    "DataProvider",
+    "MOCK_DATA",
+    "MOCK_IMAGES",
+    "MockDataProvider",
+    "MockSessionFactory",
+]
