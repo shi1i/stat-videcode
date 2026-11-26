@@ -773,6 +773,18 @@ class SlideView(ctk.CTkFrame):
 
     # ---------- состояния (только главный поток) ----------
 
+    def reset(self) -> None:
+        """Возвращает слайд в исходное состояние «данные не запрошены»."""
+        self.state = STATE_IDLE
+        self._reset_image()
+        self.content.grid_remove()
+        self.placeholder.grid()
+        self.placeholder_bar.stop()
+        self.placeholder_bar.grid_remove()
+        self.placeholder_hint.grid()
+        self.placeholder_label.configure(text="Данные ещё не запрошены.",
+                                         text_color=("gray10", "gray90"))
+
     def show_loading(self) -> None:
         self.state = STATE_LOADING
         self.content.grid_remove()
@@ -1009,6 +1021,23 @@ class SlideDeck(ctk.CTkFrame):
     def set_wraplength(self, width: int) -> None:
         for view in self._views.values():
             view.set_wraplength(width)
+
+    def invalidate_data(self) -> list[str]:
+        """Сбрасывает data-слайды в idle после патча конфига.
+
+        Returns:
+            list[str]: id слайдов, которые вернулись в «не запрошено».
+        """
+        affected: list[str] = []
+        for slide_id, view in self._views.items():
+            if slide_id in self._form_views:
+                continue
+            reset = getattr(view, "reset", None)
+            if reset is None:
+                continue
+            reset()
+            affected.append(slide_id)
+        return affected
 
     def count_by_state(self) -> dict[State, int]:
         stats: dict[State, int] = {

@@ -19,6 +19,7 @@ MessageKind = Literal[
     "done",
     "session_ready",
     "session_error",
+    "config_applied",
 ]
 # (kind, slide_id, payload)
 Message = tuple[MessageKind, str, Any]

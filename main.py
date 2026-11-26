@@ -52,7 +52,9 @@ class SliderApp(ctk.CTk):
         self.geometry("900x600")
         self.minsize(780, 520)
 
-        self._starting = False
+        self._session_busy = False
+        self._session_active = False
+        self._session_action = "init"
         self._queue: queue.Queue[Message] = queue.Queue()
         self._provider: DataProvider = MockDataProvider(
         ) if provider is None else provider
@@ -184,7 +186,10 @@ class SliderApp(ctk.CTk):
         if self.deck.current_is_form:
             self.start_btn.grid()
             self.start_btn.configure(
-                state="disabled" if self._starting else "normal")
+                text=("Применить конфиг (S0)"
+                      if self._session_active and self._worker.can_patch() else
+                      "Инициализировать сессию"),
+                state="disabled" if self._session_busy else "normal")
             self.reset_btn.grid()
             self.reload_btn.grid_remove()
         else:
@@ -207,7 +212,7 @@ class SliderApp(ctk.CTk):
         pending = self._worker.is_pending(self.deck.current_id)
         self.reload_btn.configure(
             state="disabled"
-            if pending or self.deck.current_is_form or self._starting else
+            if pending or self.deck.current_is_form or self._session_busy else
             "normal")
         self._sync_actions()
 
@@ -248,14 +253,14 @@ class SliderApp(ctk.CTk):
 
     def _reset_config(self) -> None:
         """Возвращает все конфиг-формы к дефолтам Config()."""
-        if self._starting:
+        if self._session_busy:
             return
         self.deck.reset_config()
         self._refresh_status()
 
     def _submit_config(self) -> None:
         """Валидирует формы и отправляет JSON конфига в worker."""
-        if self._starting:
+        if self._session_busy:
             return
 
         errors = self.deck.validate_config()
@@ -271,14 +276,20 @@ class SliderApp(ctk.CTk):
             return
 
         raw_json = self.deck.config_json()
-        self._starting = True
+        patch = self._session_active and self._worker.can_patch()
+        self._session_busy = True
+        self._session_action = "apply" if patch else "init"
         self._sync_actions()
-        self.status_label.configure(text="Инициализация сессии...")
-        if not self._worker.start_session(raw_json):
-            self._starting = False
+        self.status_label.configure(
+            text=("Применение конфига (S0) и переигровка стадий..."
+                  if patch else "Инициализация сессии..."))
+        started = (self._worker.apply_config(raw_json)
+                   if patch else self._worker.start_session(raw_json))
+        if not started:
+            self._session_busy = False
             self._sync_actions()
             self.deck.show_config_message(
-                "Инициализация уже выполняется.", error=True)
+                "Операция с сессией уже выполняется.", error=True)
 
     # ---------- публичный контракт ----------
 
@@ -366,6 +377,9 @@ class SliderApp(ctk.CTk):
             case "session_error":
                 self._on_session_error(payload)
                 return
+            case "config_applied":
+                self._on_config_applied(payload)
+                return
             case _:
                 print(f"[app] неизвестный тип сообщения: {kind!r}")
                 return
@@ -374,7 +388,8 @@ class SliderApp(ctk.CTk):
 
     def _on_session_ready(self, payload: Any) -> None:
         """Сессия создана: уходим с форм на первый содержательный слайд."""
-        self._starting = False
+        self._session_busy = False
+        self._session_active = True
         self.deck.clear_config_errors()
         first = self.deck.first_data_id()
         if first is not None:
@@ -388,18 +403,83 @@ class SliderApp(ctk.CTk):
         )
 
     def _on_session_error(self, payload: Any) -> None:
-        """Ошибка инициализации: остаёмся на форме и показываем причину."""
-        self._starting = False
+        """Ошибка инициализации/патча: остаёмся на форме и показываем причину."""
+        self._session_busy = False
+        action = "применить конфиг" if self._session_action == "apply" else (
+            "инициализировать сессию")
         self._refresh_status()
         text = str(payload or "неизвестная ошибка")
         self.deck.show_config_message(
-            f"Не удалось инициализировать сессию: {text}",
+            f"Не удалось {action}: {text}",
             error=True,
         )
         self.status_label.configure(
-            text="Ошибка инициализации сессии.",
+            text="Ошибка операции с сессией.",
             text_color=("#B00020", "#FF7A7A"),
         )
+
+    def _on_config_applied(self, report: Any) -> None:
+        """Патч конфига завершён: обновляем устаревшие слайды и статус."""
+        self._session_busy = False
+        data: dict[str, Any] = report if isinstance(report, dict) else {}
+        ok = bool(data.get("ok", False))
+        if not ok:
+            self._refresh_status()
+            reason = data.get("error") or "неизвестная ошибка"
+            self.deck.show_config_message(f"Конфиг не применён: {reason}",
+                                          error=True)
+            self.status_label.configure(
+                text="Конфиг не применён.",
+                text_color=("#B00020", "#FF7A7A"),
+            )
+            return
+
+        self.deck.clear_config_errors()
+        if not data.get("changes"):
+            self._refresh_status()
+            self.status_label.configure(
+                text="Конфиг не изменился — переигровка не требуется.",
+                text_color=("gray30", "gray70"),
+            )
+            return
+
+        self.deck.invalidate_data()
+        first = self.deck.first_data_id()
+        if first is not None:
+            self._go_to(first)
+        else:
+            self._ensure_visible()
+        self._refresh_status()
+        failed = data.get("failed") or []
+        self.status_label.configure(
+            text=self._patch_summary(data),
+            text_color=("#B00020", "#FF7A7A")
+            if failed else ("gray30", "gray70"),
+        )
+
+    @staticmethod
+    def _patch_summary(report: dict[str, Any]) -> str:
+        """Короткая сводка патча для строки статуса."""
+        changes = report.get("changes") or {}
+        parts = [f"Конфиг применён: изменено полей — {len(changes)}"]
+        sections = report.get("sections") or []
+        if sections:
+            parts.append("секции: " + ", ".join(str(item) for item in sections))
+        replayed = report.get("replayed") or []
+        if replayed:
+            parts.append("переиграно: " + ", ".join(str(item)
+                                                    for item in replayed))
+        invalidated = report.get("invalidated") or []
+        if invalidated:
+            parts.append("устарело: " + ", ".join(str(item)
+                                                  for item in invalidated))
+        pending = report.get("pending")
+        if pending:
+            parts.append(f"ожидает ввода: {pending}")
+        failed = report.get("failed") or []
+        if failed:
+            parts.append("ошибки: " + ", ".join(str(item) for item in failed))
+        return "   ·   ".join(parts)
 
     # ---------- адаптивная ширина ----------
 

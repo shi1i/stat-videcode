@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 from ui.data import DataProvider
 from ui.models import Message
+from ui.session_patch import apply_config_patch, supports_patch
 from ui.utils import decode_images
 
 
@@ -24,6 +25,7 @@ class LoadWorker:
         self._lock = threading.Lock()
         self._in_flight: set[str] = set()
         self._session_in_flight = False
+        self._session: Any | None = None
 
     def is_pending(self, slide_id: str) -> bool:
         with self._lock:
@@ -72,7 +74,53 @@ class LoadWorker:
             self._queue.put(
                 ("session_error", "", f"{type(exc).__name__}: {exc}"))
         else:
+            with self._lock:
+                self._session = result
             self._queue.put(("session_ready", "", result))
+        finally:
+            with self._lock:
+                self._session_in_flight = False
+
+    def can_patch(self) -> bool:
+        """True — активная сессия поддерживает патч конфига через S0."""
+        with self._lock:
+            return supports_patch(self._session)
+
+    def apply_config(self, raw_json: str) -> bool:
+        """Применяет новый конфиг к активной сессии в фоновом потоке.
+
+        Патч идёт через ``rerun(StageId.S0, ...)`` с сохранением совместимых
+        потомков, поэтому S1 (загрузка данных) не перезагружается, а стадии,
+        чей вход изменился, переигрываются повторно.
+
+        Returns:
+            bool: False — сессия не создана, не умеет патч или уже занята.
+        """
+        with self._lock:
+            if self._session_in_flight or not supports_patch(self._session):
+                return False
+            self._session_in_flight = True
+
+        threading.Thread(
+            target=self._run_apply,
+            args=(raw_json, ),
+            name="apply-config",
+            daemon=True,
+        ).start()
+        return True
+
+    def _run_apply(self, raw_json: str) -> None:
+        """Тело потока: патч конфига и публикация отчёта в очередь."""
+        try:
+            session = self._session
+            if session is None:
+                raise RuntimeError("сессия ещё не инициализирована")
+            report = apply_config_patch(session, raw_json)
+        except Exception as exc:
+            self._queue.put(
+                ("session_error", "", f"{type(exc).__name__}: {exc}"))
+        else:
+            self._queue.put(("config_applied", "", report))
         finally:
             with self._lock:
                 self._session_in_flight = False
