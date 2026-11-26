@@ -8,6 +8,7 @@ dependencies = [
     "customtkinter>=6.0.0",
     "numpy>=2.5.4",
     "pandas>=3.1.1",
+    "pillow>=13.0.0",
     "pydantic>=2.14.3",
     "pytest>=9.2.0",
     "pytest-markdown-report>=0.2.0",
