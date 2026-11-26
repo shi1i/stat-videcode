@@ -72,6 +72,7 @@ class ConfigFormView(ctk.CTkFrame):
         self.on_change: Callable[[], None] | None = None
         self.preview_box: ctk.CTkTextbox | None = None
         self._suppress_change = False
+        self._wraplength: int | None = None
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -486,8 +487,15 @@ class ConfigFormView(ctk.CTkFrame):
 
     def set_wraplength(self, width: int) -> None:
         wraplength = max(WRAP_MIN_WIDTH, int(width))
+        if wraplength == self._wraplength:
+            return  # ширина не изменилась — не трогаем Tk-виджеты
+        self._wraplength = wraplength
         for label in self._wrap_labels:
             label.configure(wraplength=wraplength)
+
+    def refresh_geometry(self, width: int) -> None:
+        """Обновляет перенос текста под новую ширину окна."""
+        self.set_wraplength(width)
 
 
 class SlideView(ctk.CTkFrame):
@@ -515,6 +523,7 @@ class SlideView(ctk.CTkFrame):
         self._image_size: tuple[int, int] | None = None
         self._fit_job: Any = None
         self._fit_retries = 0
+        self._wraplength: int | None = None
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -820,9 +829,19 @@ class SlideView(ctk.CTkFrame):
 
     def set_wraplength(self, width: int) -> None:
         wraplength = max(WRAP_MIN_WIDTH, int(width))
+        if wraplength == self._wraplength:
+            return  # ширина не изменилась — не трогаем Tk-виджеты
+        self._wraplength = wraplength
         for label in self._wrap_labels:
             label.configure(wraplength=wraplength)
-        # Ширина окна изменилась — пережимаем картинку под новый размер.
+
+    def refresh_geometry(self, width: int) -> None:
+        """Перенос текста + пережатие картинки под новый размер окна.
+
+        Картинку пережимаем здесь, а не в set_wraplength: смена только высоты
+        окна не меняет wraplength, но должна менять размер изображения.
+        """
+        self.set_wraplength(width)
         self._fit_image()
 
 
@@ -848,6 +867,7 @@ class SlideDeck(ctk.CTkFrame):
         self._views: dict[str, SlideView | ConfigFormView] = {}
         self._form_views: dict[str, ConfigFormView] = {}
         self._index = 0
+        self._wrap_width: int | None = None
 
         for spec in specs:
             view: SlideView | ConfigFormView
@@ -941,7 +961,13 @@ class SlideDeck(ctk.CTkFrame):
         return True
 
     def raise_current(self) -> None:
-        self._views[self.current_id].tkraise()
+        view = self._views[self.current_id]
+        view.tkraise()
+        # Скрытые слайды не пересчитываем при ресайзе: догоняем геометрию
+        # только когда слайд реально показан. Повторный вызов дёшев —
+        # set_wraplength сравнивает ширину и выходит без работы.
+        if self._wrap_width is not None:
+            view.refresh_geometry(self._wrap_width)
 
     # ---------- конфиг-формы ----------
 
@@ -1019,8 +1045,10 @@ class SlideDeck(ctk.CTkFrame):
         return next(iter(self._form_views), None) if errors else None
 
     def set_wraplength(self, width: int) -> None:
-        for view in self._views.values():
-            view.set_wraplength(width)
+        # Кэшируем ширину колоды; применяем её только к видимому слайду.
+        # Остальные обновятся лениво в raise_current().
+        self._wrap_width = width
+        self.current_view.refresh_geometry(width)
 
     def invalidate_data(self) -> list[str]:
         """Сбрасывает data-слайды в idle после патча конфига.

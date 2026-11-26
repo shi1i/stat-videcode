@@ -68,6 +68,7 @@ class SliderApp(ctk.CTk):
         self._pump = QueuePump(self._queue, self.after, self.after_cancel,
                                self._on_message)
         self._wrap_job: Any = None
+        self._scheduled_width: int | None = None
 
         self._build_layout(specs)
         self._sync_navigation()
@@ -486,11 +487,16 @@ class SliderApp(ctk.CTk):
     def _on_window_configure(self, event: Any) -> None:
         if event.widget is not self:
             return
+        # Ресайз по высоте (или повтор того же размера) не меняет ширину —
+        # не перепланируем дорогой пересчёт переносов и картинок.
+        if event.width == self._scheduled_width:
+            return
         if self._wrap_job is not None:
             try:
                 self.after_cancel(self._wrap_job)
             except Exception:
                 pass
+        self._scheduled_width = event.width
         self._wrap_job = self.after(WRAP_DEBOUNCE_MS, self._apply_wraplength,
                                     event.width)
 
