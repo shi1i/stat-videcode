@@ -7,10 +7,10 @@ from queue import Empty, Queue
 from core.domain.session import SessionState
 
 from .functions import collect_messages
-from .messages import Failure, Message, Progress, Success
+from .messages import ExportResult, Failure, Message, Progress, Success
 from .models import AnalysisRequest
 from .view import AppView
-from .worker import run_analysis
+from .worker import export_report, run_analysis
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,7 @@ class Presenter:
             data_back=self.on_data_back,
             run=self.on_run,
             result_back=self.on_result_back,
+            export=self.on_export,
         )
         self.view.root.protocol("WM_DELETE_WINDOW", self.close)
         self.view.root.after(50, self.poll)
@@ -50,6 +51,15 @@ class Presenter:
 
     def on_result_back(self) -> None:
         self.view.show_data()
+
+    def on_export(self) -> None:
+        if not hasattr(self, "_result"):
+            return
+        path = self.view.choose_export_path()
+        if path is None:
+            return
+        self.view.set_export_busy(True)
+        threading.Thread(target=export_report, args=(self._result, path, self.queue), daemon=True, name="markdown-export").start()
 
     def on_run(self) -> None:
         source = self.view.selected_path
@@ -90,8 +100,12 @@ class Presenter:
             case Progress(stage=stage, total=total, title=title):
                 self.view.set_progress(stage, total, title)
             case Success(result=result):
+                self._result = result
                 self.view.set_busy(False)
                 self.view.show_result(result, collect_messages(result))
+            case ExportResult(message=text, error=error):
+                self.view.set_export_busy(False)
+                self.view.show_export_result(text, error=error)
             case Failure(message=text):
                 self.view.set_busy(False)
                 self.view.show_error(text)

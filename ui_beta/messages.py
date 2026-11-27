@@ -23,4 +23,10 @@ class Failure:
     message: str
 
 
-Message = Union[Progress, Success, Failure]
+@dataclass(frozen=True, slots=True)
+class ExportResult:
+    message: str
+    error: bool = False
+
+
+Message = Union[Progress, Success, Failure, ExportResult]

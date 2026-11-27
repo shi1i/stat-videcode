@@ -58,12 +58,6 @@ class AppView:
         self._config_next = ctk.CTkButton(buttons, text="Далее", command=lambda: None)
         self._config_next.pack(side="left", padx=8)
 
-    def _entry_grid(self, parent: ctk.CTkFrame, value: str, column: int) -> ctk.CTkEntry:
-        entry = ctk.CTkEntry(parent)
-        entry.insert(0, value)
-        entry.grid(row=1, column=column, sticky="ew", padx=12, pady=(0, 10))
-        return entry
-
     def _field(self, parent: ctk.CTkFrame, label: str, value: str) -> ctk.CTkEntry:
         ctk.CTkLabel(parent, text=label).pack(anchor="w", padx=20, pady=(12, 2))
         entry = ctk.CTkEntry(parent)
@@ -80,11 +74,10 @@ class AppView:
         self._choose_button.pack(pady=8)
         selectors = ctk.CTkFrame(frame)
         selectors.pack(fill="x", padx=35, pady=8)
-        ctk.CTkLabel(selectors, text="Законы для проверки (S4)").grid(row=0, column=0, sticky="w", padx=12, pady=(8, 2))
-        ctk.CTkLabel(selectors, text="Критерии согласия (S9)").grid(row=0, column=1, sticky="w", padx=12, pady=(8, 2))
-        self._families_entry = self._entry_grid(selectors, ", ".join(item.value for item in DistributionId), 0)
-        self._criteria_entry = self._entry_grid(selectors, ", ".join(item.value for item in CriterionId), 1)
-        ctk.CTkLabel(selectors, text="Допустимые значения разделяйте запятыми").grid(row=2, column=0, columnspan=2, sticky="w", padx=12, pady=(0, 8))
+        self._family_checks = self._checkbox_group(selectors, "Распределения (S4)", DistributionId, 0)
+        self._criterion_checks = self._checkbox_group(selectors, "Критерии согласия (S9)", CriterionId, 1)
+        selectors.grid_columnconfigure(0, weight=1, uniform="selectors")
+        selectors.grid_columnconfigure(1, weight=1, uniform="selectors")
         self._progress = ctk.CTkProgressBar(frame, width=600)
         self._progress.set(0)
         self._progress.pack(pady=(35, 8))
@@ -99,6 +92,18 @@ class AppView:
         self._run_button = ctk.CTkButton(buttons, text="Запустить анализ", command=lambda: None)
         self._run_button.pack(side="left", padx=8)
         self._selected_path: Path | None = None
+
+    def _checkbox_group(self, parent: ctk.CTkFrame, title: str, options: Any, column: int) -> dict[Any, ctk.CTkCheckBox]:
+        group = ctk.CTkFrame(parent, fg_color="transparent")
+        group.grid(row=0, column=column, sticky="nsew", padx=12, pady=8)
+        ctk.CTkLabel(group, text=title).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        checks = {}
+        for index, item in enumerate(options):
+            checkbox = ctk.CTkCheckBox(group, text=item.value, checkbox_width=16, checkbox_height=16)
+            checkbox.grid(row=1 + index // 2, column=index % 2, sticky="w", padx=(0, 12), pady=3)
+            checkbox.select()
+            checks[item] = checkbox
+        return checks
 
     def _choose_file(self) -> None:
         selected = filedialog.askopenfilename(
@@ -118,8 +123,12 @@ class AppView:
         self._canvas.get_tk_widget().pack(fill="both", expand=True, padx=20)
         self._result_text = ctk.CTkTextbox(frame, height=120)
         self._result_text.pack(fill="x", padx=20, pady=10)
-        self._result_back = ctk.CTkButton(frame, text="Назад", command=lambda: None)
-        self._result_back.pack(pady=(0, 15))
+        buttons = ctk.CTkFrame(frame, fg_color="transparent")
+        buttons.pack(pady=(0, 15))
+        self._result_back = ctk.CTkButton(buttons, text="Назад", command=lambda: None)
+        self._result_back.pack(side="left", padx=8)
+        self._export_button = ctk.CTkButton(buttons, text="Экспорт Markdown", command=lambda: None)
+        self._export_button.pack(side="left", padx=8)
 
     def bind(
         self,
@@ -129,24 +138,18 @@ class AppView:
         data_back: Callback,
         run: Callback,
         result_back: Callback,
+        export: Callback,
     ) -> None:
         self._config_next.configure(command=config_next)
         self._skip_button.configure(command=config_skip)
         self._data_back.configure(command=data_back)
         self._run_button.configure(command=run)
         self._result_back.configure(command=result_back)
+        self._export_button.configure(command=export)
 
     def analysis_options(self) -> AnalysisOptions:
-        families = tuple(
-            DistributionId(item.strip())
-            for item in self._families_entry.get().split(",")
-            if item.strip()
-        )
-        criteria = tuple(
-            CriterionId(item.strip())
-            for item in self._criteria_entry.get().split(",")
-            if item.strip()
-        )
+        families = tuple(item for item, checkbox in self._family_checks.items() if checkbox.get())
+        criteria = tuple(item for item, checkbox in self._criterion_checks.items() if checkbox.get())
         if not families:
             raise ValueError("Выберите хотя бы один закон")
         if not criteria:
@@ -165,6 +168,23 @@ class AppView:
     @property
     def selected_path(self) -> Path | None:
         return self._selected_path
+
+    def choose_export_path(self) -> Path | None:
+        selected = filedialog.asksaveasfilename(
+            parent=self.root, title="Сохранить отчёт", defaultextension=".md",
+            filetypes=[("Markdown", "*.md"), ("Все файлы", "*.*")],
+        )
+        return Path(selected) if selected else None
+
+    def set_export_busy(self, busy: bool) -> None:
+        self._export_button.configure(state="disabled" if busy else "normal")
+        self._result_back.configure(state="disabled" if busy else "normal")
+
+    def show_export_result(self, message: str, *, error: bool = False) -> None:
+        if error:
+            messagebox.showerror("Экспорт отчёта", message, parent=self.root)
+        else:
+            messagebox.showinfo("Экспорт отчёта", message, parent=self.root)
 
     def confirm_skip(self) -> bool:
         return messagebox.askyesno(

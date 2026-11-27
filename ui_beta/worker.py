@@ -8,12 +8,13 @@ from typing import Any
 from core.domain.config import Config
 from core.domain.dataset import Dataset
 from core.domain.results import StageResult
+from core.domain.session import SessionState
 from core.enums import StageId, StageStatus
 from core.io.loaders import load_any
 from core.pipeline import Session
 
 from .functions import config_payload, format_exception, stage_messages
-from .messages import Failure, Message, Progress, Success
+from .messages import ExportResult, Failure, Message, Progress, Success
 from .models import AnalysisRequest
 from .protocols import DataLoader
 
@@ -42,6 +43,17 @@ def _submit(
 ) -> None:
     result = session.submit(stage_id, payload)
     _publish_result(result, queue)
+
+
+def export_report(state: SessionState, path: Path, queue: Queue[Message]) -> None:
+    try:
+        from core.report import export
+
+        target = export(state, path, fmt="md")
+        queue.put(ExportResult(f"Отчёт сохранён: {target}"))
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("UI report export failed")
+        queue.put(ExportResult(format_exception(exc), error=True))
 
 
 def run_analysis(
