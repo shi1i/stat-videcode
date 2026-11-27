@@ -10,10 +10,10 @@ from matplotlib.figure import Figure
 from tkinter import filedialog, messagebox
 
 from core.domain.session import SessionState
-from core.enums import BinningRule
+from core.enums import BinningRule, CriterionId, DistributionId
 
 from .chart import MatplotlibChartRenderer
-from .models import ConfigInput
+from .models import AnalysisOptions, ConfigInput
 from .protocols import ChartRenderer
 
 Callback = Callable[[], None]
@@ -58,6 +58,12 @@ class AppView:
         self._config_next = ctk.CTkButton(buttons, text="Далее", command=lambda: None)
         self._config_next.pack(side="left", padx=8)
 
+    def _entry_grid(self, parent: ctk.CTkFrame, value: str, column: int) -> ctk.CTkEntry:
+        entry = ctk.CTkEntry(parent)
+        entry.insert(0, value)
+        entry.grid(row=1, column=column, sticky="ew", padx=12, pady=(0, 10))
+        return entry
+
     def _field(self, parent: ctk.CTkFrame, label: str, value: str) -> ctk.CTkEntry:
         ctk.CTkLabel(parent, text=label).pack(anchor="w", padx=20, pady=(12, 2))
         entry = ctk.CTkEntry(parent)
@@ -67,11 +73,18 @@ class AppView:
 
     def _build_data(self) -> None:
         frame = self._data_frame
-        ctk.CTkLabel(frame, text="Шаг 2. Данные", font=ctk.CTkFont(size=24, weight="bold")).pack(pady=(35, 25))
+        ctk.CTkLabel(frame, text="Шаг 2. Данные и параметры анализа", font=ctk.CTkFont(size=24, weight="bold")).pack(pady=(20, 12))
         self._path_label = ctk.CTkLabel(frame, text="Файл не выбран", wraplength=700)
         self._path_label.pack(pady=10)
         self._choose_button = ctk.CTkButton(frame, text="Выбрать CSV/JSON", command=self._choose_file)
-        self._choose_button.pack(pady=10)
+        self._choose_button.pack(pady=8)
+        selectors = ctk.CTkFrame(frame)
+        selectors.pack(fill="x", padx=35, pady=8)
+        ctk.CTkLabel(selectors, text="Законы для проверки (S4)").grid(row=0, column=0, sticky="w", padx=12, pady=(8, 2))
+        ctk.CTkLabel(selectors, text="Критерии согласия (S9)").grid(row=0, column=1, sticky="w", padx=12, pady=(8, 2))
+        self._families_entry = self._entry_grid(selectors, ", ".join(item.value for item in DistributionId), 0)
+        self._criteria_entry = self._entry_grid(selectors, ", ".join(item.value for item in CriterionId), 1)
+        ctk.CTkLabel(selectors, text="Допустимые значения разделяйте запятыми").grid(row=2, column=0, columnspan=2, sticky="w", padx=12, pady=(0, 8))
         self._progress = ctk.CTkProgressBar(frame, width=600)
         self._progress.set(0)
         self._progress.pack(pady=(35, 8))
@@ -122,6 +135,23 @@ class AppView:
         self._data_back.configure(command=data_back)
         self._run_button.configure(command=run)
         self._result_back.configure(command=result_back)
+
+    def analysis_options(self) -> AnalysisOptions:
+        families = tuple(
+            DistributionId(item.strip())
+            for item in self._families_entry.get().split(",")
+            if item.strip()
+        )
+        criteria = tuple(
+            CriterionId(item.strip())
+            for item in self._criteria_entry.get().split(",")
+            if item.strip()
+        )
+        if not families:
+            raise ValueError("Выберите хотя бы один закон")
+        if not criteria:
+            raise ValueError("Выберите хотя бы один критерий")
+        return AnalysisOptions(families=families, criteria=criteria)
 
     def config_input(self) -> ConfigInput:
         return ConfigInput(

@@ -85,6 +85,13 @@ def run_analysis(
 
             control_point = current_result.control_point
             defaults = dict(control_point.defaults) if control_point else {}
+            if current_stage is StageId.S4:
+                defaults.update({
+                    "families": [item.value for item in request.options.families],
+                    "mode": "manual",
+                })
+            elif current_stage is StageId.S9:
+                defaults["criteria"] = [item.value for item in request.options.criteria]
             _submit(session, current_stage, defaults, queue)
         else:
             raise RuntimeError("Pipeline не завершился за ожидаемое число шагов")

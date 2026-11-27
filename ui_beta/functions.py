@@ -31,6 +31,10 @@ def config_payload(config_input: Any) -> dict[str, Any]:
         "title": config_input.title,
         "seed": config_input.seed,
         "yastremsky_theta": config_input.theta,
+        "automation": {
+            "enabled": True,
+            "per_stage": {"S4": False, "S9": False},
+        },
         "computation": {
             "binning_rule": config_input.binning_rule.value,
             "max_bins": config_input.max_bins,

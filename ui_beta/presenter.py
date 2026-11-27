@@ -60,7 +60,13 @@ class Presenter:
             return
         self.view.set_busy(True)
         self.view._data_error.configure(text="")
-        request = AnalysisRequest(source=source, config=self._config)
+        try:
+            options = self.view.analysis_options()
+        except ValueError as exc:
+            self.view.show_error(str(exc))
+            self.view.set_busy(False)
+            return
+        request = AnalysisRequest(source=source, config=self._config, options=options)
         self._thread = threading.Thread(
             target=run_analysis,
             args=(request, self.queue),
