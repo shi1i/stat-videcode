@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "customtkinter>=6.0.0",
+    "matplotlib>=3.11.2",
     "numpy>=2.5.4",
     "pandas>=3.1.1",
     "pillow>=13.0.0",
@@ -13,4 +14,5 @@ dependencies = [
     "pytest>=9.2.0",
     "pytest-markdown-report>=0.2.0",
     "scipy>=1.18.1",
+    "seaborn>=0.13.2",
 ]
