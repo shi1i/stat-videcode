@@ -1,7 +1,12 @@
+# virtual env, uv is creating it by pyproject
 *venv
 
+# cache files
 *.pyc
 __pycache__
 *.py[cod]
 *$py.class
 .pytest_cache
+
+# ignore csv file, cause we genereate it
+generated/*.csv
